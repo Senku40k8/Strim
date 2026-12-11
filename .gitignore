@@ -4,3 +4,5 @@ config.json
 data/
 __pycache__/
 *.tmp
+# Son des alertes : extrait de musique sous droits, garde en local uniquement
+assets/Twitch alerts/default.ogg

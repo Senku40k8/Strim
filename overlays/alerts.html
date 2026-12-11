@@ -7,10 +7,10 @@
   Alertes en video (assets/Twitch alerts/*.webm), sans service tiers, fond transparent.
     - subs, resubs, subs offerts, bits, raids : chat Twitch anonyme (aucun compte, rien n'expire)
     - follows : EventSub, avec le jeton fourni par ./strim (./strim --twitch une fois)
-  Un son optionnel est joue s'il existe un fichier du meme nom en .mp3, .ogg ou .wav.
+  Son : fichier du meme nom en .mp3/.ogg/.wav s'il existe, sinon assets/Twitch alerts/default.ogg.
 
   Parametres d'URL : channel (obligatoire), token, client_id, user_id (follows),
-                     volume (0-1, 0.6 par defaut), top (marge haute en px), scale (1 par defaut)
+                     volume (0-1, 1 par defaut ; le niveau se regle dans le mixeur OBS), top (marge haute en px), scale (1 par defaut)
   Test sans stream : ./strim --test-alerte sub   (ou follow, gift, gifts, cheer, raid, tip, all)
 -->
 <style>
@@ -64,7 +64,7 @@ const CHANNEL = (params.get("channel") || "").toLowerCase();
 const TOKEN = params.get("token");
 const CLIENT_ID = params.get("client_id");
 const USER_ID = params.get("user_id");
-const VOLUME = Math.min(1, Math.max(0, Number(params.get("volume") ?? 0.6)));
+const VOLUME = Math.min(1, Math.max(0, Number(params.get("volume") ?? 1)));
 const ASSETS = "../assets/Twitch alerts/";
 if (params.get("top")) document.documentElement.style.setProperty("--top", `${Number(params.get("top"))}px`);
 if (params.get("scale")) document.documentElement.style.setProperty("--scale", Number(params.get("scale")));
@@ -93,14 +93,19 @@ function enqueue(type, name, detail = "", message = "") {
   if (!playing) playNext();
 }
 
+// Son propre a l'alerte (ex. Raided.mp3) s'il existe, sinon le son commun default.ogg.
 function playSound(file) {
-  const exts = [".mp3", ".ogg", ".wav"];
+  const candidates = [".mp3", ".ogg", ".wav"].map((ext) => file + ext).concat("default.ogg");
   const audio = new Audio();
   audio.volume = VOLUME;
   let i = 0;
-  audio.onerror = () => { if (++i < exts.length) { audio.src = ASSETS + file + exts[i]; audio.play().catch(() => {}); } };
-  audio.src = ASSETS + file + exts[0];
-  audio.play().catch(() => {});
+  const tryNext = () => {
+    if (i >= candidates.length) return;
+    audio.src = encodeURI(ASSETS + candidates[i++]);
+    audio.play().catch(() => {});
+  };
+  audio.onerror = tryNext;
+  tryNext();
 }
 
 function playNext() {

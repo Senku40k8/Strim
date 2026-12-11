@@ -102,9 +102,11 @@ raid, et le message éventuel.
 
 - **File d'attente** : les alertes passent l'une après l'autre, sans se chevaucher. Un follow en
   double (unfollow puis refollow) n'est affiché qu'une fois.
-- **Son** : les vidéos n'en ont pas. Pour en ajouter, pose un fichier du même nom en `.mp3`, `.ogg`
-  ou `.wav` dans `assets/Twitch alerts/` (par exemple `Subscribed.mp3`). Le son passe par OBS : on
+- **Son** : `assets/Twitch alerts/default.ogg` est joué pour toutes les alertes (5 s, fondu sur les
+  3 dernières, environ −21 LUFS). Pour donner un son différent à une alerte, pose à côté un fichier
+  du même nom en `.mp3`, `.ogg` ou `.wav` (par exemple `Raided.mp3`). Le son passe par OBS : on
   l'entend sur le stream et dans ton casque, même quand le son du bureau est coupé.
+  `default.ogg` n'est pas versionné, car c'est un extrait de musique sous droits : garde-le en local.
 - **Tester** : `./strim --test-alerte sub` (ou `follow`, `gift`, `gifts`, `cheer`, `raid`, `tip`,
   `all`).
 - **Ancien service** : une source StreamElements ou Streamlabs déjà présente dans OBS est masquée
@@ -114,12 +116,15 @@ Pour les follows, l'overlay reçoit un jeton Twitch, rafraîchi à chaque `./str
 dans la source OBS, comme le font StreamElements et Streamlabs, et n'autorise que la lecture des
 follows et la modification du titre et de la catégorie.
 
-## Micro, clips, qualité
+## Son, clips, qualité
 
 - **Micro** : le script ajoute trois filtres, réglables dans OBS :
   - réduction de bruit (RNNoise) ;
   - compresseur (4:1 à −18 dB) ;
   - limiteur (−3 dB).
+- **Son du bureau (jeu)** : réglé à −8 dB pour que ta voix passe au-dessus du jeu, avec un limiteur à
+  −6 dB contre les pics (explosions, cris de monstres…). Les volumes ne sont appliqués que si le
+  curseur du mixeur n'a jamais été touché : tes propres réglages sont respectés.
 - **Clips** : replay buffer de 30 s, avec le même encodage que le stream (aucun coût en plus). F6 sauvegarde.
 - **Qualité** : à 6000 kb/s, le 1080p60 est un peu juste sur Twitch. `./strim --resolution 936p`
   donne une image plus nette ; `--resolution 1080p` revient en arrière.

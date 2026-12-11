@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -85,6 +86,10 @@ MIC_FILTERS = [
         "output_gain": 0.0, "sidechain_source": "none"}),
     ("Strim - Limiteur", "limiter_filter", {"threshold": -3.0, "release_time": 60}),
 ]
+
+# Son du bureau (jeu) : limiteur contre les pics (explosions...) ; niveaux du mixeur par defaut.
+DESKTOP_FILTERS = [("Strim - Limiteur", "limiter_filter", {"threshold": -6.0, "release_time": 60})]
+MIXER_DB = {"desktop": -8.0, "mic": 0.0}
 
 # Constantes OBS
 ALIGN_TOP_LEFT = 5  # OBS_ALIGN_LEFT | OBS_ALIGN_TOP
@@ -260,6 +265,8 @@ class Obs:
         except ImportError:
             raise StrimError("Module manquant : lance  python -m pip install -r requirements.txt")
         self._errors = (obsws.error.OBSSDKRequestError,)
+        # Les erreurs attendues (source absente...) sont gerees ici : pas de traces dans la console.
+        logging.getLogger("obsws_python").setLevel(logging.CRITICAL)
         ws = load_json(OBS_WS_CONFIG, {})
         port = ws.get("server_port", 4455)
         password = ws.get("server_password", "") if ws.get("auth_required", True) else ""
@@ -629,23 +636,45 @@ def mic_inputs(obs: Obs) -> list[str]:
     return [special[k] for k in ("mic1", "mic2", "mic3", "mic4") if special.get(k)]
 
 
-def setup_mic_filters(obs: Obs) -> None:
-    mics = mic_inputs(obs)
-    if not mics:
-        return
+def ensure_filters(obs: Obs, source: str, filters: list, kinds: list[str]) -> None:
+    """Ajoute (ou met a jour) nos filtres en tete de la source, dans l'ordre donne."""
+    existing = {f["filterName"] for f in obs.call("GetSourceFilterList", sourceName=source)["filters"]}
+    for index, (name, base, settings) in enumerate(filters):
+        if name in existing:
+            obs.call("SetSourceFilterSettings", sourceName=source, filterName=name, filterSettings=settings,
+                     overlay=True)
+        else:
+            obs.call("CreateSourceFilter", sourceName=source, filterName=name,
+                     filterKind=resolve_kind(kinds, base), filterSettings=settings)
+        obs.call("SetSourceFilterIndex", sourceName=source, filterName=name, filterIndex=index)
+
+
+def set_default_volume(obs: Obs, name: str, db: float) -> bool:
+    """Regle le volume seulement si le curseur n'a jamais ete touche (0 dB) : on respecte tes reglages."""
+    if abs(obs.call("GetInputVolume", inputName=name)["inputVolumeDb"]) > 0.01 or db == 0:
+        return False
+    obs.call("SetInputVolume", inputName=name, inputVolumeDb=db)
+    return True
+
+
+def setup_audio(obs: Obs) -> None:
+    """Micro : bruit, compresseur, limiteur. Son du bureau : sous la voix, avec un limiteur anti-saturation."""
     res = obs.try_call("GetSourceFilterKindList")
     kinds = res["sourceFilterKinds"] if res else ["noise_suppress_filter_v2", "compressor_filter", "limiter_filter"]
+    special = obs.call("GetSpecialInputs")
+    mics = mic_inputs(obs)
     for mic in mics:
-        existing = {f["filterName"] for f in obs.call("GetSourceFilterList", sourceName=mic)["filters"]}
-        for index, (name, base, settings) in enumerate(MIC_FILTERS):
-            if name in existing:
-                obs.call("SetSourceFilterSettings", sourceName=mic, filterName=name, filterSettings=settings,
-                         overlay=True)
-            else:
-                obs.call("CreateSourceFilter", sourceName=mic, filterName=name,
-                         filterKind=resolve_kind(kinds, base), filterSettings=settings)
-            obs.call("SetSourceFilterIndex", sourceName=mic, filterName=name, filterIndex=index)
-    info(f"Micro ({', '.join(mics)}) : réduction de bruit, compresseur, limiteur")
+        ensure_filters(obs, mic, MIC_FILTERS, kinds)
+        set_default_volume(obs, mic, MIXER_DB["mic"])
+    if mics:
+        info(f"Micro ({', '.join(mics)}) : réduction de bruit, compresseur, limiteur")
+    for name in (special.get("desktop1"), special.get("desktop2")):
+        if not name:
+            continue
+        ensure_filters(obs, name, DESKTOP_FILTERS, kinds)
+        if set_default_volume(obs, name, MIXER_DB["desktop"]):
+            info(f"{name!r} à {MIXER_DB['desktop']:+.0f} dB pour que ta voix passe au-dessus du jeu")
+        info(f"{name!r} : limiteur anti-saturation")
 
 
 def profile_param(obs: Obs, category: str, name: str) -> str:
@@ -817,7 +846,7 @@ def main(argv: list[str]) -> int:
     game_key, game = setup_game_scene(obs, cfg, args, kinds, W, H, games)
     twitch = connect_twitch(cfg)
     setup_alerts(obs, cfg, kinds, W, H, twitch)
-    setup_mic_filters(obs)
+    setup_audio(obs)
     setup_replay(obs)
     save_json(CONFIG_FILE, cfg)
 
