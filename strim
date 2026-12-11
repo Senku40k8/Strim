@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# Lanceur Git Bash / WSL : ./strim [jeu] [webcam] [image]
+exec python "$(dirname "$0")/strim.py" "$@"

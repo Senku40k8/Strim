@@ -1,0 +1,105 @@
+{
+  "_aide": "Catalogue des jeux pour ./strim <jeu>. exe = executable capture. deaths = afficher le compteur de morts. overlay.top / overlay.bottom = zone verticale (en px sur 1080) de la colonne de droite (compteur, webcam, chat), pour ne pas masquer l'interface du jeu. twitch_category = nom de la categorie Twitch si different de name.",
+  "eldenring": {
+    "name": "Elden Ring",
+    "exe": "eldenring.exe",
+    "window_class": "ELDEN RING™",
+    "title": "ELDEN RING™",
+    "deaths": true,
+    "aliases": ["er", "elden"]
+  },
+  "nightreign": {
+    "name": "Elden Ring Nightreign",
+    "exe": "nightreign.exe",
+    "deaths": true,
+    "aliases": ["ernr", "eldenringnightreign"]
+  },
+  "darksouls3": {
+    "name": "Dark Souls III",
+    "exe": "DarkSoulsIII.exe",
+    "window_class": "FDPclass",
+    "title": "DARK SOULS III",
+    "deaths": true,
+    "aliases": ["ds3", "darksoulsiii"]
+  },
+  "darksouls2": {
+    "name": "Dark Souls II: Scholar of the First Sin",
+    "exe": "DarkSoulsII.exe",
+    "deaths": true,
+    "aliases": ["ds2", "darksoulsii", "sotfs"]
+  },
+  "darksouls": {
+    "name": "Dark Souls Remastered",
+    "exe": "DarkSoulsRemastered.exe",
+    "deaths": true,
+    "aliases": ["ds1", "dsr", "darksoulsremastered", "darksouls1"]
+  },
+  "sekiro": {
+    "name": "Sekiro: Shadows Die Twice",
+    "exe": "sekiro.exe",
+    "deaths": true,
+    "aliases": []
+  },
+  "liesofp": {
+    "name": "Lies of P",
+    "exe": "LOP-Win64-Shipping.exe",
+    "deaths": true,
+    "aliases": ["lop"]
+  },
+  "hollowknight": {
+    "name": "Hollow Knight",
+    "exe": "hollow_knight.exe",
+    "deaths": true,
+    "aliases": ["hk"]
+  },
+  "silksong": {
+    "name": "Hollow Knight: Silksong",
+    "exe": "Hollow Knight Silksong.exe",
+    "deaths": true,
+    "aliases": ["hks", "hollowknightsilksong"]
+  },
+  "valorant": {
+    "name": "VALORANT",
+    "exe": "VALORANT-Win64-Shipping.exe",
+    "window_class": "UnrealWindow",
+    "title": "VALORANT  ",
+    "deaths": false,
+    "aliases": ["valo"],
+    "overlay": { "top": 340, "bottom": 900 }
+  },
+  "lol": {
+    "name": "League of Legends",
+    "exe": "League of Legends.exe",
+    "window_class": "RiotWindowClass",
+    "title": "League of Legends (TM) Client",
+    "deaths": false,
+    "aliases": ["league", "leagueoflegends"],
+    "overlay": { "top": 90, "bottom": 740 }
+  },
+  "cs2": {
+    "name": "Counter-Strike 2",
+    "exe": "cs2.exe",
+    "window_class": "SDL_app",
+    "title": "Counter-Strike 2",
+    "deaths": false,
+    "aliases": ["cs", "counterstrike", "counterstrike2"],
+    "overlay": { "top": 340, "bottom": 880 }
+  },
+  "fortnite": {
+    "name": "Fortnite",
+    "exe": "FortniteClient-Win64-Shipping.exe",
+    "window_class": "UnrealWindow",
+    "title": "Fortnite  ",
+    "deaths": false,
+    "aliases": ["fn"],
+    "overlay": { "top": 380, "bottom": 880 }
+  },
+  "minecraft": {
+    "name": "Minecraft",
+    "exe": "javaw.exe",
+    "window_class": "GLFW30",
+    "title": "Minecraft",
+    "deaths": false,
+    "aliases": ["mc"]
+  }
+}

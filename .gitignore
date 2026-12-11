@@ -1,0 +1,6 @@
+# Reglages locaux (chaine, image, dernier jeu) : demandes au premier lancement
+config.json
+# Compteurs de morts et etat partage avec le script OBS
+data/
+__pycache__/
+*.tmp

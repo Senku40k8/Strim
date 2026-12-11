@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Chat Twitch (overlay OBS)</title>
+<!--
+  Overlay de chat pour une source Navigateur d'OBS, fond transparent.
+  Connexion anonyme au chat Twitch (lecture seule, aucun compte ni jeton).
+
+  Parametres d'URL :
+    channel=nom          chaine Twitch (obligatoire)
+    fade=90              secondes avant qu'un message disparaisse (0 = jamais)
+    hidebots=1           masque les bots courants (Nightbot, StreamElements...)
+    hidecommands=1       masque les messages qui commencent par "!"
+    size=20              taille du texte en pixels
+-->
+<style>
+  :root { --size: 20px; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: transparent;
+    font: 600 var(--size)/1.35 "Segoe UI", "Inter", system-ui, sans-serif;
+    color: #fff;
+  }
+  #chat {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;
+    padding: 6px;
+  }
+  .msg {
+    background: rgba(12, 12, 20, 0.62);
+    border-radius: 10px;
+    padding: 6px 10px;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+    overflow-wrap: anywhere;
+    animation: enter 0.25s ease-out;
+    transition: opacity 0.6s, transform 0.6s;
+  }
+  .msg.out { opacity: 0; transform: translateX(30px); }
+  .msg.system { background: rgba(100, 65, 165, 0.75); font-weight: 500; }
+  .name { font-weight: 800; }
+  .action .text { font-style: italic; }
+  .emote { height: 1.6em; vertical-align: middle; margin: -0.3em 0.05em; }
+  @keyframes enter { from { opacity: 0; transform: translateX(30px); } }
+</style>
+</head>
+<body>
+<div id="chat"></div>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search || location.hash.replace(/^#/, "?"));
+const channel = (params.get("channel") || "").toLowerCase().replace(/^#/, "");
+const FADE_S = Number(params.get("fade") ?? 90);
+const HIDE_BOTS = params.get("hidebots") !== "0";
+const HIDE_COMMANDS = params.get("hidecommands") !== "0";
+const BOTS = new Set(["nightbot", "streamelements", "streamlabs", "moobot", "fossabot", "wizebot", "sery_bot"]);
+const MAX_MESSAGES = 40;
+const DEFAULT_COLORS = ["#FF6B6B", "#4FC3F7", "#81C784", "#FFB74D", "#BA68C8", "#4DD0E1", "#F06292", "#AED581"];
+const chat = document.getElementById("chat");
+if (params.get("size")) document.documentElement.style.setProperty("--size", `${Number(params.get("size"))}px`);
+
+function colorFor(name, tagColor) {
+  if (tagColor) return tagColor;
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.codePointAt(0)) >>> 0;
+  return DEFAULT_COLORS[h % DEFAULT_COLORS.length];
+}
+
+function removeMessage(el) {
+  if (!el.isConnected) return;
+  el.classList.add("out");
+  setTimeout(() => el.remove(), 700);
+}
+
+function addMessage(el, fadeSeconds = FADE_S) {
+  chat.appendChild(el);
+  while (chat.children.length > MAX_MESSAGES) chat.firstElementChild.remove();
+  if (fadeSeconds > 0) setTimeout(() => removeMessage(el), fadeSeconds * 1000);
+}
+
+function systemMessage(text, fadeSeconds = 8) {
+  const el = document.createElement("div");
+  el.className = "msg system";
+  el.textContent = text;
+  addMessage(el, fadeSeconds);
+}
+
+// Decoupe le texte en morceaux texte / emote a partir du tag "emotes" (positions en caracteres Unicode).
+function renderText(container, text, emotesTag) {
+  const chars = Array.from(text);
+  const ranges = [];
+  for (const part of (emotesTag || "").split("/").filter(Boolean)) {
+    const [id, positions] = part.split(":");
+    for (const pos of positions.split(",")) {
+      const [start, end] = pos.split("-").map(Number);
+      ranges.push({ id, start, end });
+    }
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  let cursor = 0;
+  for (const r of ranges) {
+    if (r.start > cursor) container.append(chars.slice(cursor, r.start).join(""));
+    const img = document.createElement("img");
+    img.className = "emote";
+    img.alt = chars.slice(r.start, r.end + 1).join("");
+    img.src = `https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(r.id)}/default/dark/2.0`;
+    container.append(img);
+    cursor = r.end + 1;
+  }
+  if (cursor < chars.length) container.append(chars.slice(cursor).join(""));
+}
+
+function parseTags(raw) {
+  const tags = {};
+  for (const pair of raw.split(";")) {
+    const i = pair.indexOf("=");
+    tags[pair.slice(0, i)] = pair.slice(i + 1)
+      .replace(/\\s/g, " ").replace(/\\:/g, ";").replace(/\\\\/g, "\\");
+  }
+  return tags;
+}
+
+function parseLine(line) {
+  let rest = line, tags = {}, prefix = "";
+  if (rest.startsWith("@")) { const sp = rest.indexOf(" "); tags = parseTags(rest.slice(1, sp)); rest = rest.slice(sp + 1); }
+  if (rest.startsWith(":")) { const sp = rest.indexOf(" "); prefix = rest.slice(1, sp); rest = rest.slice(sp + 1); }
+  const ti = rest.indexOf(" :");
+  const trailing = ti >= 0 ? rest.slice(ti + 2) : null;
+  const [command, ...args] = (ti >= 0 ? rest.slice(0, ti) : rest).split(" ");
+  return { tags, prefix, command, args, trailing };
+}
+
+function onPrivmsg({ tags, prefix, trailing }) {
+  const login = prefix.split("!")[0];
+  let text = trailing || "";
+  const isAction = text.startsWith("\u0001ACTION ") && text.endsWith("\u0001");
+  if (isAction) text = text.slice(8, -1);
+  if (HIDE_BOTS && BOTS.has(login)) return;
+  if (HIDE_COMMANDS && text.startsWith("!")) return;
+
+  const el = document.createElement("div");
+  el.className = "msg" + (isAction ? " action" : "");
+  el.dataset.id = tags["id"] || "";
+  el.dataset.user = tags["user-id"] || login;
+  const color = colorFor(login, tags["color"]);
+  const name = document.createElement("span");
+  name.className = "name";
+  name.style.color = color;
+  name.textContent = tags["display-name"] || login;
+  const body = document.createElement("span");
+  body.className = "text";
+  if (isAction) body.style.color = color;
+  renderText(body, text, isAction ? "" : tags["emotes"]);
+  el.append(name, isAction ? " " : " : ", body);
+  addMessage(el);
+}
+
+let ws, retryDelay = 1000;
+function connect() {
+  ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+  ws.onopen = () => {
+    retryDelay = 1000;
+    ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
+    ws.send("PASS SCHMOOPIIE");
+    ws.send(`NICK justinfan${Math.floor(10000 + Math.random() * 80000)}`);
+    ws.send(`JOIN #${channel}`);
+  };
+  ws.onmessage = (event) => {
+    for (const line of event.data.split("\r\n")) {
+      if (!line) continue;
+      const msg = parseLine(line);
+      switch (msg.command) {
+        case "PING": ws.send(`PONG :${msg.trailing || "tmi.twitch.tv"}`); break;
+        case "PRIVMSG": onPrivmsg(msg); break;
+        case "CLEARMSG": // message supprime par un modo
+          chat.querySelectorAll(`[data-id="${CSS.escape(msg.tags["target-msg-id"] || "")}"]`).forEach(removeMessage);
+          break;
+        case "CLEARCHAT": // ban / timeout d'un viewer, ou chat vide
+          if (msg.tags["target-user-id"]) {
+            chat.querySelectorAll(`[data-user="${CSS.escape(msg.tags["target-user-id"])}"]`).forEach(removeMessage);
+          } else {
+            chat.replaceChildren();
+          }
+          break;
+        case "USERNOTICE": // abonnements, raids...
+          if (msg.tags["system-msg"]) systemMessage(msg.tags["system-msg"], FADE_S);
+          break;
+        case "RECONNECT": ws.close(); break;
+        case "366": systemMessage(`Chat de ${channel} connecté`); break;
+      }
+    }
+  };
+  ws.onclose = () => {
+    setTimeout(connect, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 30000);
+  };
+}
+
+if (/^[a-z0-9_]{3,25}$/.test(channel)) connect();
+else systemMessage("Chaîne Twitch manquante : ajoute ?channel=nom à l'URL", 0);
+</script>
+</body>
+</html>

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Ecran de stream (overlay OBS)</title>
+<!--
+  Ecran plein cadre pour les scenes Starting soon / Pause / Fin, quand aucune image n'est fournie.
+  Parametres d'URL : title, subtitle, channel, pad (marge droite en px, laissee au chat).
+-->
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+  body {
+    background: #0d0b1f;
+    color: #fff;
+    font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  }
+  .bg, .bg::before, .bg::after { position: absolute; inset: -20%; }
+  .bg {
+    background:
+      radial-gradient(40% 50% at 20% 30%, rgba(145, 70, 255, 0.55), transparent 70%),
+      radial-gradient(35% 45% at 80% 70%, rgba(0, 180, 255, 0.40), transparent 70%),
+      linear-gradient(135deg, #120d2e, #0a1530);
+    animation: drift 30s ease-in-out infinite alternate;
+  }
+  .bg::before {
+    content: "";
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.04) 2px, transparent 2px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.04) 2px, transparent 2px);
+    background-size: 64px 64px;
+    animation: scroll 40s linear infinite;
+  }
+  @keyframes drift { to { transform: translate(6%, -4%) rotate(4deg); } }
+  @keyframes scroll { to { background-position: 640px 640px; } }
+
+  .block {
+    position: absolute; bottom: -80px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 2px solid rgba(255, 255, 255, 0.12);
+    animation: rise linear infinite;
+  }
+  @keyframes rise { to { transform: translateY(-130vh) rotate(180deg); } }
+
+  main {
+    position: absolute; top: 0; bottom: 0; left: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px;
+    text-align: center;
+  }
+  h1 {
+    margin: 0; font-size: 112px; font-weight: 900; letter-spacing: 6px; line-height: 1;
+    text-shadow: 0 6px 0 rgba(0, 0, 0, 0.35), 0 0 40px rgba(145, 70, 255, 0.6);
+  }
+  p { margin: 0; font-size: 40px; font-weight: 600; opacity: 0.9; }
+  .channel {
+    margin-top: 18px; padding: 12px 28px; border-radius: 999px;
+    background: rgba(145, 70, 255, 0.35); border: 2px solid rgba(255, 255, 255, 0.25);
+    font-size: 30px; font-weight: 700; letter-spacing: 1px;
+  }
+  .channel:empty, p:empty { display: none; }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div id="blocks"></div>
+<main>
+  <h1 id="title"></h1>
+  <p id="subtitle"></p>
+  <div class="channel" id="channel"></div>
+</main>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+document.getElementById("title").textContent = params.get("title") || "";
+document.getElementById("subtitle").textContent = params.get("subtitle") || "";
+const channel = params.get("channel");
+if (channel) document.getElementById("channel").textContent = `twitch.tv/${channel}`;
+document.querySelector("main").style.right = `${Number(params.get("pad") || 0)}px`;
+
+// Quelques blocs qui montent lentement en fond.
+const blocks = document.getElementById("blocks");
+for (let i = 0; i < 14; i++) {
+  const b = document.createElement("div");
+  const size = 24 + Math.random() * 56;
+  b.className = "block";
+  Object.assign(b.style, {
+    left: `${Math.random() * 100}%`, width: `${size}px`, height: `${size}px`,
+    animationDuration: `${18 + Math.random() * 22}s`, animationDelay: `${-Math.random() * 40}s`,
+  });
+  blocks.appendChild(b);
+}
+</script>
+</body>
+</html>

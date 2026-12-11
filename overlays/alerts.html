@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Alertes Twitch (overlay OBS)</title>
+<!--
+  Alertes en video (assets/Twitch alerts/*.webm), sans service tiers, fond transparent.
+    - subs, resubs, subs offerts, bits, raids : chat Twitch anonyme (aucun compte, rien n'expire)
+    - follows : EventSub, avec le jeton fourni par ./strim (./strim --twitch une fois)
+  Un son optionnel est joue s'il existe un fichier du meme nom en .mp3, .ogg ou .wav.
+
+  Parametres d'URL : channel (obligatoire), token, client_id, user_id (follows),
+                     volume (0-1, 0.6 par defaut), top (marge haute en px), scale (1 par defaut)
+  Test sans stream : ./strim --test-alerte sub   (ou follow, gift, gifts, cheer, raid, tip, all)
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  #alert {
+    position: absolute; left: 50%; top: var(--top, 40px);
+    width: 550px; transform: translateX(-50%) scale(var(--scale, 1.2)); transform-origin: top center;
+    text-align: center; color: #fff;
+    font-family: "Segoe UI Black", "Arial Black", system-ui, sans-serif;
+    visibility: hidden;
+  }
+  #alert.show { visibility: visible; }
+  video { display: block; width: 550px; height: 350px; }
+  .caption {
+    margin-top: -38px; padding: 0 10px;
+    opacity: 0; transform: translateY(12px);
+    transition: opacity 0.5s ease-out, transform 0.5s ease-out;
+  }
+  .caption.in { opacity: 1; transform: none; }
+  .caption.out { opacity: 0; transform: translateY(-8px); transition-duration: 0.7s; }
+  .name {
+    font-size: 40px; line-height: 1.1; letter-spacing: 1px; text-transform: uppercase;
+    overflow-wrap: anywhere;
+    text-shadow: 0 0 10px var(--glow), 0 0 24px var(--glow), 0 3px 2px rgba(0, 0, 0, 0.8);
+  }
+  .detail {
+    margin-top: 4px; font: 700 22px/1.25 "Segoe UI", system-ui, sans-serif; letter-spacing: 0.5px;
+    text-shadow: 0 0 8px var(--glow), 0 2px 2px rgba(0, 0, 0, 0.9);
+  }
+  .message {
+    margin-top: 6px; font: italic 600 18px/1.3 "Segoe UI", system-ui, sans-serif; opacity: 0.92;
+    text-shadow: 0 2px 3px rgba(0, 0, 0, 0.95);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .message:empty, .detail:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="alert">
+  <video id="video" muted playsinline></video>
+  <div class="caption" id="caption">
+    <div class="name" id="name"></div>
+    <div class="detail" id="detail"></div>
+    <div class="message" id="message"></div>
+  </div>
+</div>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+const CHANNEL = (params.get("channel") || "").toLowerCase();
+const TOKEN = params.get("token");
+const CLIENT_ID = params.get("client_id");
+const USER_ID = params.get("user_id");
+const VOLUME = Math.min(1, Math.max(0, Number(params.get("volume") ?? 0.6)));
+const ASSETS = "../assets/Twitch alerts/";
+if (params.get("top")) document.documentElement.style.setProperty("--top", `${Number(params.get("top"))}px`);
+if (params.get("scale")) document.documentElement.style.setProperty("--scale", Number(params.get("scale")));
+
+// Une entree par type d'alerte : video, couleur du halo (celle de la video).
+const ALERTS = {
+  follow: { file: "Followed", glow: "#2ee6cf" },
+  sub:    { file: "Subscribed", glow: "#8a5cff" },
+  gift:   { file: "Single sub gift", glow: "#3d6bff" },
+  gifts:  { file: "Community gifted sub", glow: "#3d6bff" },
+  cheer:  { file: "Cheered", glow: "#c8c8c8" },
+  raid:   { file: "Raided", glow: "#ff2b4a" },
+  tip:    { file: "Tipped", glow: "#ffcc33" },
+};
+const CAPTION_IN_MS = 1800;   // le titre de la video apparait vers 2 s
+const CAPTION_OUT_MS = 8600;  // et disparait avant la fin (10 s)
+const MAX_ALERT_MS = 12000;   // securite si la video ne se termine pas
+
+const $ = (id) => document.getElementById(id);
+const queue = [];
+let playing = false;
+
+function enqueue(type, name, detail = "", message = "") {
+  if (!ALERTS[type]) return;
+  queue.push({ type, name, detail, message });
+  if (!playing) playNext();
+}
+
+function playSound(file) {
+  const exts = [".mp3", ".ogg", ".wav"];
+  const audio = new Audio();
+  audio.volume = VOLUME;
+  let i = 0;
+  audio.onerror = () => { if (++i < exts.length) { audio.src = ASSETS + file + exts[i]; audio.play().catch(() => {}); } };
+  audio.src = ASSETS + file + exts[0];
+  audio.play().catch(() => {});
+}
+
+function playNext() {
+  const alert = queue.shift();
+  if (!alert) { playing = false; return; }
+  playing = true;
+  const cfg = ALERTS[alert.type];
+  const box = $("alert"), caption = $("caption"), video = $("video");
+  box.style.setProperty("--glow", cfg.glow);
+  $("name").textContent = alert.name;
+  $("detail").textContent = alert.detail;
+  $("message").textContent = alert.message;
+  caption.className = "caption";
+
+  const timers = [];
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    timers.forEach(clearTimeout);
+    box.classList.remove("show");
+    video.removeAttribute("src");
+    video.load();
+    setTimeout(playNext, 600);
+  };
+  video.onended = finish;
+  video.onerror = finish;
+  video.src = encodeURI(ASSETS + cfg.file + ".webm");
+  video.currentTime = 0;
+  video.play().then(() => {
+    box.classList.add("show");
+    playSound(cfg.file);
+    timers.push(setTimeout(() => caption.classList.add("in"), CAPTION_IN_MS));
+    timers.push(setTimeout(() => caption.classList.add("out"), CAPTION_OUT_MS));
+  }).catch(finish);
+  timers.push(setTimeout(finish, MAX_ALERT_MS));
+}
+
+// ------------------------------------------------------------------ chat Twitch (anonyme)
+
+function parseTags(raw) {
+  const tags = {};
+  for (const pair of raw.split(";")) {
+    const i = pair.indexOf("=");
+    tags[pair.slice(0, i)] = pair.slice(i + 1)
+      .replace(/\\s/g, " ").replace(/\\:/g, ";").replace(/\\\\/g, "\\");
+  }
+  return tags;
+}
+
+function parseLine(line) {
+  let rest = line, tags = {}, prefix = "";
+  if (rest.startsWith("@")) { const sp = rest.indexOf(" "); tags = parseTags(rest.slice(1, sp)); rest = rest.slice(sp + 1); }
+  if (rest.startsWith(":")) { const sp = rest.indexOf(" "); prefix = rest.slice(1, sp); rest = rest.slice(sp + 1); }
+  const ti = rest.indexOf(" :");
+  const trailing = ti >= 0 ? rest.slice(ti + 2) : null;
+  const [command, ...args] = (ti >= 0 ? rest.slice(0, ti) : rest).split(" ");
+  return { tags, prefix, command, args, trailing };
+}
+
+const plural = (n, word) => `${n} ${word}${Number(n) > 1 ? "s" : ""}`;
+const TIERS = { Prime: "Prime", 1000: "Tier 1", 2000: "Tier 2", 3000: "Tier 3" };
+
+function onUserNotice({ tags, trailing }) {
+  const who = tags["display-name"] || tags["login"] || "Anonymous";
+  const tier = TIERS[tags["msg-param-sub-plan"]] || "";
+  switch (tags["msg-id"]) {
+    case "sub":
+    case "resub": {
+      const months = Number(tags["msg-param-cumulative-months"] || 1);
+      const detail = months > 1 ? `${plural(months, "month")} · ${tier}` : tier;
+      enqueue("sub", who, detail, trailing || "");
+      break;
+    }
+    case "subgift":
+    case "anonsubgift":
+      // Les subs d'un gift groupe sont deja annonces par "submysterygift".
+      if (tags["msg-param-community-gift-id"]) break;
+      enqueue("gift", who, `gifted a sub to ${tags["msg-param-recipient-display-name"] || "someone"}`);
+      break;
+    case "submysterygift":
+    case "anonsubmysterygift":
+      enqueue("gifts", who, `gifted ${plural(tags["msg-param-mass-gift-count"] || 1, "sub")} to the community`);
+      break;
+    case "raid":
+      enqueue("raid", tags["msg-param-displayName"] || who,
+              `is raiding with ${plural(tags["msg-param-viewerCount"] || 0, "viewer")}`);
+      break;
+  }
+}
+
+function onPrivmsg({ tags, prefix, trailing }) {
+  const bits = Number(tags["bits"] || 0);
+  if (!bits) return;
+  const who = tags["display-name"] || prefix.split("!")[0];
+  const message = (trailing || "").replace(/(^|\s)[A-Za-z]+\d+(?=\s|$)/g, " ").trim(); // retire les "Cheer100"
+  enqueue("cheer", who, `cheered ${plural(bits, "bit")}`, message);
+}
+
+let ircDelay = 1000;
+function connectChat() {
+  const ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+  ws.onopen = () => {
+    ircDelay = 1000;
+    ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
+    ws.send("PASS SCHMOOPIIE");
+    ws.send(`NICK justinfan${Math.floor(10000 + Math.random() * 80000)}`);
+    ws.send(`JOIN #${CHANNEL}`);
+  };
+  ws.onmessage = (event) => {
+    for (const line of event.data.split("\r\n")) {
+      if (!line) continue;
+      const msg = parseLine(line);
+      if (msg.command === "PING") ws.send(`PONG :${msg.trailing || "tmi.twitch.tv"}`);
+      else if (msg.command === "USERNOTICE") onUserNotice(msg);
+      else if (msg.command === "PRIVMSG") onPrivmsg(msg);
+      else if (msg.command === "RECONNECT") ws.close();
+    }
+  };
+  ws.onclose = () => { setTimeout(connectChat, ircDelay); ircDelay = Math.min(ircDelay * 2, 30000); };
+}
+
+// ------------------------------------------------------------------ follows (EventSub)
+
+const seenFollowers = new Set();  // evite les alertes en double (unfollow / refollow)
+let eventSubDelay = 1000;
+
+async function subscribeFollows(sessionId) {
+  const res = await fetch("https://api.twitch.tv/helix/eventsub/subscriptions", {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${TOKEN}`, "Client-Id": CLIENT_ID, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "channel.follow", version: "2",
+      condition: { broadcaster_user_id: USER_ID, moderator_user_id: USER_ID },
+      transport: { method: "websocket", session_id: sessionId },
+    }),
+  });
+  if (!res.ok) console.warn("Abonnement aux follows refuse", res.status, await res.text());
+}
+
+function connectEventSub(url = "wss://eventsub.wss.twitch.tv/ws", previous = null) {
+  const ws = new WebSocket(url);
+  let reconnecting = false;
+  ws.onmessage = (event) => {
+    const { metadata, payload } = JSON.parse(event.data);
+    switch (metadata.message_type) {
+      case "session_welcome":
+        eventSubDelay = 1000;
+        if (previous) previous.close();  // reconnexion demandee par Twitch : abonnements conserves
+        else subscribeFollows(payload.session.id).catch((e) => console.warn(e));
+        break;
+      case "notification":
+        if (payload.subscription.type === "channel.follow" && !seenFollowers.has(payload.event.user_id)) {
+          seenFollowers.add(payload.event.user_id);
+          enqueue("follow", payload.event.user_name);
+        }
+        break;
+      case "session_reconnect":
+        reconnecting = true;
+        connectEventSub(payload.session.reconnect_url, ws);
+        break;
+    }
+  };
+  ws.onclose = () => {
+    if (reconnecting) return;
+    setTimeout(() => connectEventSub(), eventSubDelay);
+    eventSubDelay = Math.min(eventSubDelay * 2, 60000);
+  };
+}
+
+// ------------------------------------------------------------------ tests
+
+const TEST_ALERTS = {
+  follow: ["follow", "Senku_Fan"],
+  sub:    ["sub", "Hunter42", "7 months · Tier 1", "GG for the Rathalos!"],
+  gift:   ["gift", "GenerousPal", "gifted a sub to Hunter42"],
+  gifts:  ["gifts", "BigGifter", "gifted 5 subs to the community"],
+  cheer:  ["cheer", "BitsLover", "cheered 500 bits", "Take my bits"],
+  raid:   ["raid", "FriendlyStreamer", "is raiding with 37 viewers"],
+  tip:    ["tip", "KindViewer", "tipped €5.00", "Keep it up!"],
+};
+function runTest(type) {
+  for (const key of type === "all" ? Object.keys(TEST_ALERTS) : [type]) {
+    if (TEST_ALERTS[key]) enqueue(...TEST_ALERTS[key]);
+  }
+}
+// Declenche par ./strim --test-alerte (evenement envoye par obs-websocket a la source navigateur).
+window.addEventListener("strim-test-alert", (e) => runTest((e.detail && e.detail.type) || "all"));
+
+if (/^[a-z0-9_]{3,25}$/.test(CHANNEL)) connectChat();
+if (TOKEN && CLIENT_ID && USER_ID) connectEventSub();
+if (params.get("test")) runTest(params.get("test"));
+</script>
+</body>
+</html>
