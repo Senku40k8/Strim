@@ -24,8 +24,10 @@ rien dupliquer. Hors stream, il termine sur la scène Starting soon.
 ## Installation (une seule fois)
 
 1. **Python 3.10+**, puis : `python -m pip install -r requirements.txt`
-2. **OBS 30+** : Outils → Paramètres du serveur WebSocket → *Activer le serveur WebSocket* → Appliquer.
-   Le mot de passe est lu directement dans la config d'OBS, rien à copier.
+2. **OBS 30+** installé. Si OBS est fermé, `./strim` le lance tout seul et active son serveur
+   WebSocket. Si OBS est déjà ouvert sans WebSocket, active-le une fois : Outils → Paramètres du
+   serveur WebSocket → *Activer le serveur WebSocket* → Appliquer. Le mot de passe est lu
+   directement dans la config d'OBS, rien à copier.
 3. **Script OBS** : Outils → Scripts → `+` → `obs/strim.lua`.
 4. Lance `./strim` : au premier lancement, il demande le nom de ta chaîne Twitch et l'image du
    Starting soon (glisse le fichier dans le terminal, ou Entrée pour l'écran par défaut). Ces réponses

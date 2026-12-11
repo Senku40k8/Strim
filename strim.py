@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import re
+import secrets
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -77,6 +79,7 @@ DEATHS_WORDS = {"morts", "mort", "deaths"}
 DURATION_RE = re.compile(r"^(\d+)\s*(h|m|mn|min|s)?$", re.IGNORECASE)
 RESOLUTIONS = {"936p": (1664, 936), "1080p": (1920, 1080), "720p": (1280, 720)}
 REPLAY_SECONDS = 30
+OBS_START_TIMEOUT = 60  # secondes laissees a OBS pour demarrer
 
 # Filtres du micro, dans cet ordre : reduction de bruit, compresseur, limiteur.
 MIC_FILTERS = [
@@ -258,6 +261,54 @@ def print_games(games: dict) -> None:
 
 # --------------------------------------------------------------------------- OBS
 
+def obs_running() -> bool:
+    if os.name != "nt":
+        return True  # lancement automatique gere seulement sous Windows
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq obs64.exe", "/NH"],
+                         capture_output=True, text=True, errors="replace").stdout
+    return "obs64.exe" in out.lower()
+
+
+def find_obs_exe() -> Path | None:
+    candidates = []
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\OBS Studio") as key:
+            candidates.append(Path(winreg.QueryValue(key, None)) / "bin" / "64bit" / "obs64.exe")
+    except OSError:
+        pass
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if base:
+            candidates.append(Path(base) / "obs-studio" / "bin" / "64bit" / "obs64.exe")
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def enable_websocket_config() -> None:
+    """Active le serveur WebSocket dans la config d'OBS (a faire OBS ferme, sinon il l'ecrase)."""
+    ws = load_json(OBS_WS_CONFIG, {})
+    if ws.get("server_enabled") and (ws.get("server_password") or not ws.get("auth_required", True)):
+        return
+    ws.update(server_enabled=True, first_load=False)
+    ws.setdefault("server_port", 4455)
+    ws.setdefault("alerts_enabled", False)
+    if ws.setdefault("auth_required", True) and not ws.get("server_password"):
+        ws["server_password"] = secrets.token_urlsafe(12)
+    OBS_WS_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    save_json(OBS_WS_CONFIG, ws)
+    info("Serveur WebSocket d'OBS activé")
+
+
+def launch_obs() -> None:
+    exe = find_obs_exe()
+    if exe is None:
+        raise StrimError("OBS n'est pas lancé et son installation est introuvable : lance OBS à la main.")
+    enable_websocket_config()
+    print("  ...  Lancement d'OBS")
+    # OBS doit demarrer depuis son dossier (sinon il ne trouve pas ses fichiers) ; detache du terminal.
+    subprocess.Popen([str(exe)], cwd=exe.parent, close_fds=True,
+                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+
+
 class Obs:
     def __init__(self):
         try:
@@ -267,17 +318,38 @@ class Obs:
         self._errors = (obsws.error.OBSSDKRequestError,)
         # Les erreurs attendues (source absente...) sont gerees ici : pas de traces dans la console.
         logging.getLogger("obsws_python").setLevel(logging.CRITICAL)
+        launched = False
+        if not obs_running():
+            launch_obs()  # active aussi le WebSocket dans sa config tant qu'OBS est ferme
+            launched = True
         ws = load_json(OBS_WS_CONFIG, {})
         port = ws.get("server_port", 4455)
         password = ws.get("server_password", "") if ws.get("auth_required", True) else ""
-        try:
-            self.client = obsws.ReqClient(host="localhost", port=port, password=password, timeout=5)
-        except Exception as exc:  # connexion refusee, mauvais mot de passe, timeout...
-            raise StrimError(
-                f"Impossible de joindre OBS sur le port {port} ({exc.__class__.__name__}).\n"
-                "  Vérifie qu'OBS est lancé et que le serveur WebSocket est activé :\n"
-                "  OBS > Outils > Paramètres du serveur WebSocket > Activer le serveur WebSocket > Appliquer."
-            )
+        deadline = time.monotonic() + (OBS_START_TIMEOUT if launched else 0)
+        while True:
+            try:
+                self.client = obsws.ReqClient(host="localhost", port=port, password=password, timeout=5)
+                break
+            except Exception as exc:  # connexion refusee, mauvais mot de passe, timeout...
+                if time.monotonic() < deadline:
+                    time.sleep(1)  # OBS est en train de demarrer
+                    continue
+                raise StrimError(
+                    f"Impossible de joindre OBS sur le port {port} ({exc.__class__.__name__}).\n"
+                    "  Active le serveur WebSocket d'OBS :\n"
+                    "  OBS > Outils > Paramètres du serveur WebSocket > Activer le serveur WebSocket > Appliquer."
+                )
+        # Juste apres son lancement, OBS accepte la connexion avant d'avoir charge ses scenes (code 207).
+        while True:
+            try:
+                self.call("GetVersion")
+                break
+            except self._errors as exc:
+                if getattr(exc, "code", None) != 207 or time.monotonic() > deadline + OBS_START_TIMEOUT:
+                    raise
+                time.sleep(0.5)
+        if launched:
+            info("OBS lancé")
 
     def call(self, request: str, **data) -> dict:
         return self.client.send(request, data or None, raw=True) or {}
