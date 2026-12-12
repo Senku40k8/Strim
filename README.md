@@ -96,7 +96,11 @@ Chaque jeu indique :
 - éventuellement la zone verticale de la colonne de droite (`overlay.top` / `overlay.bottom`, en px
   sur une base de 1080), pour ne pas cacher l'interface du jeu ;
 - éventuellement le nom de sa catégorie Twitch (`twitch_category`) ;
-- éventuellement `"death_screen": "you_died"` pour compter les morts automatiquement (voir ci-dessous).
+- éventuellement `"death_screen": "you_died"` pour compter les morts automatiquement (voir ci-dessous) ;
+- éventuellement `stream_title`, le titre du stream par défaut pour ce jeu. Un titre choisi dans le
+  panneau Stream ou avec `--titre` reste prioritaire. Titres actuels : Valorant « Valo sur les
+  serveurs canadiens », Monster Hunter Wilds « je régule l'environnement », Cyberpunk 2077 « A la
+  recherche d'une cyber-piquouze pour mon cyber-paf ».
 
 Un jeu absent du catalogue est cherché parmi les fenêtres ouvertes (lance-le avant `./strim`) et
 ajouté automatiquement au catalogue. Le mot `morts` force l'affichage du compteur :
@@ -142,7 +146,7 @@ et le « rap » du pluggnb.
 
 - Le bandeau (titre, style, volume) est en bas de la colonne de droite sur Jeu, et en bas à gauche
   sur le Starting soon. La musique continue en changeant de scène, et elle n'est **pas** coupée
-  sur le Starting soon : seuls le micro et le son du bureau le sont.
+  sur le Starting soon : seuls le micro et le son du jeu le sont.
 - Le volume des viewers (0 à 100) est plafonné par le curseur « Musique » du mixeur d'OBS
   (−18 dB au départ) : à 100, la musique ne couvre pas le jeu.
 - Styles et playlists se changent dans `overlays/music.json`. N'y mets que de la musique autorisée
@@ -212,9 +216,13 @@ follows et la modification du titre et de la catégorie.
   - réduction de bruit (RNNoise) ;
   - compresseur (4:1 à −18 dB) ;
   - limiteur (−3 dB).
-- **Son du bureau (jeu)** : réglé à −8 dB pour que ta voix passe au-dessus du jeu, avec un limiteur à
-  −6 dB contre les pics (explosions, cris de monstres…). Les volumes ne sont appliqués que si le
-  curseur du mixeur n'a jamais été touché : tes propres réglages sont respectés.
+- **Son du jeu** : seul le son du jeu part sur le stream. La source « Son du jeu » (capture audio
+  d'application) suit le même .exe que la capture vidéo, et l'audio du bureau est coupé : Discord,
+  navigateur et notifications ne s'entendent pas. Elle est à −8 dB pour que ta voix passe au-dessus du
+  jeu, avec un limiteur à −6 dB contre les pics (explosions, cris de monstres…). Sans jeu précisé
+  (capture du premier jeu en plein écran), `./strim` remet l'audio du bureau, sinon le stream serait
+  muet. Les volumes ne sont appliqués que si le curseur du mixeur n'a jamais été touché : tes
+  propres réglages sont respectés.
 - **Clips** : replay buffer de 30 s, avec le même encodage que le stream (aucun coût en plus). F6 sauvegarde.
 - **Qualité** : à 6000 kb/s, le 1080p60 est un peu juste sur Twitch. `./strim --resolution 936p`
   donne une image plus nette ; `--resolution 1080p` revient en arrière.

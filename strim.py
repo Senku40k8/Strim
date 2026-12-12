@@ -57,6 +57,7 @@ SRC_ALERTS = "Alertes"
 SRC_STARTING_BG = "Fond Starting soon"
 SRC_MUSIC = "Musique"
 SRC_WEBCAM_FRAME = "Cadre webcam"
+SRC_GAME_AUDIO = "Son du jeu"
 # Anciennes scenes Pause/Fin (versions precedentes) : supprimees si elles ne contiennent que nos sources.
 LEGACY_SCENES = ("Pause", "Fin")
 LEGACY_SOURCES = {"Fond Pause", "Fond Fin", "Chat Twitch (écrans)", "Alertes"}
@@ -298,6 +299,65 @@ def obs_running() -> bool:
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq obs64.exe", "/NH"],
                          capture_output=True, text=True, errors="replace").stdout
     return "obs64.exe" in out.lower()
+
+
+OBS_LOGS_DIR = Path(os.environ.get("APPDATA", "")) / "obs-studio" / "logs"
+OBS_EXIT_WAIT = 15  # secondes laissees a un OBS en cours de fermeture avant de le terminer
+
+
+def obs_processes() -> list[dict]:
+    """obs64.exe en cours : [{"pid", "window"}] (window = a une fenetre principale)."""
+    if os.name != "nt":
+        return []
+    script = ("Get-Process obs64 -ErrorAction SilentlyContinue | "
+              "ForEach-Object { \"$($_.Id) $([int]($_.MainWindowHandle -ne 0))\" }")
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
+                         errors="replace").stdout
+    return [{"pid": int(pid), "window": flag == "1"} for pid, flag in
+            (line.split() for line in out.splitlines() if line.strip())]
+
+
+def obs_log_says_closing() -> bool:
+    """Le dernier journal d'OBS montre une fermeture commencee (sorties arretees, modules decharges)."""
+    try:
+        latest = max(OBS_LOGS_DIR.glob("*.txt"), key=lambda p: p.stat().st_mtime)
+        tail = latest.read_text(encoding="utf-8", errors="replace")[-4000:]
+    except (OSError, ValueError):
+        return False
+    return "[obs_module_unload] Shutting down" in tail or "==== Shutting down" in tail
+
+
+def websocket_answers() -> bool:
+    import socket
+    port = load_json(OBS_WS_CONFIG, {}).get("server_port", 4455)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def clear_stuck_obs() -> None:
+    """OBS ferme par l'utilisateur mais reste bloque en fermeture (plus de fenetre, WebSocket arrete,
+    journal de fermeture) : on lui laisse OBS_EXIT_WAIT s, puis on termine ce processus pour relancer
+    OBS. Un OBS ouvert, reduit ou en live ne remplit pas ces conditions et n'est jamais touche."""
+    procs = obs_processes()
+    if not procs or any(p["window"] for p in procs) or websocket_answers() or not obs_log_says_closing():
+        return
+    print(f"  ...  OBS est bloqué en cours de fermeture, attente ({OBS_EXIT_WAIT} s max)")
+    deadline = time.monotonic() + OBS_EXIT_WAIT
+    while time.monotonic() < deadline:
+        if not obs_processes():
+            return
+        time.sleep(1)
+    for p in obs_processes():
+        if not p["window"]:
+            subprocess.run(["taskkill", "/F", "/PID", str(p["pid"])], capture_output=True)
+    # Le service de fond s'arrete quand OBS disparait : on l'attend, ./strim le relancera ensuite.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and service.read_heartbeat():
+        time.sleep(0.5)
+    warn("OBS restait bloqué en cours de fermeture : processus terminé, relance d'OBS")
 
 
 def find_obs_exe() -> Path | None:
@@ -673,6 +733,24 @@ def setup_screens(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, countdo
     obs.place(scene, item, 0, 0)
 
 
+HELPER_WINDOW_CLASSES = ("d3dproxywindow", "consolewindowclass", "crashreport", "launcher", "splash")
+
+
+def window_score(value: str, game: dict) -> int:
+    """Plus le score est haut, plus la fenetre ressemble a la fenetre principale du jeu."""
+    title, cls, _exe = (decode_window_part(p) for p in (value.split(":") + ["", ""])[:3])
+    score = 0
+    if game.get("window_class") and game["window_class"].lower() in cls.lower():
+        score += 4
+    if game.get("title") and title.strip().lower() == game["title"].strip().lower():
+        score += 2
+    if any(h in cls.lower() for h in HELPER_WINDOW_CLASSES):
+        score -= 8
+    if title.strip():
+        score += 1
+    return score
+
+
 def resolve_game(obs: Obs, games: dict, wanted: str | None, cfg: dict):
     """Renvoie (cle, jeu, reglages de capture ou None si on garde la capture actuelle)."""
     if wanted is None:
@@ -700,8 +778,9 @@ def resolve_game(obs: Obs, games: dict, wanted: str | None, cfg: dict):
             raise StrimError(f"Jeu inconnu : {wanted!r}. Lance-le avant ./strim, ou ajoute-le à games.json.")
 
     # Fenetre du jeu deja ouverte : on reprend ses titre/classe exacts.
-    running = next((w["itemValue"] for w in windows
-                    if w["itemValue"].lower().endswith(":" + game["exe"].lower())), None)
+    # Un jeu a parfois plusieurs fenetres (ex. Valorant : D3DProxyWindow, invisible) : on prend la vraie.
+    candidates = [w["itemValue"] for w in windows if w["itemValue"].lower().endswith(":" + game["exe"].lower())]
+    running = max(candidates, key=lambda value: window_score(value, game), default=None)
     window = running or ":".join(encode_window_part(game.get(k, "")) for k in ("title", "window_class", "exe"))
     if not running:
         warn(f"{game['name']} n'est pas lancé : la capture s'accrochera au jeu dès son démarrage.")
@@ -974,8 +1053,8 @@ def set_default_volume(obs: Obs, name: str, db: float, old_defaults: tuple = ())
     return True
 
 
-def setup_audio(obs: Obs) -> None:
-    """Micro : bruit, compresseur, limiteur. Son du bureau : sous la voix, avec un limiteur anti-saturation."""
+def setup_audio(obs: Obs, cfg: dict, input_kinds: list[str]) -> None:
+    """Micro : bruit, compresseur, limiteur. Son : celui du jeu seul si on connait son .exe, sinon le bureau."""
     res = obs.try_call("GetSourceFilterKindList")
     kinds = res["sourceFilterKinds"] if res else ["noise_suppress_filter_v2", "compressor_filter", "limiter_filter"]
     special = obs.call("GetSpecialInputs")
@@ -985,13 +1064,56 @@ def setup_audio(obs: Obs) -> None:
         set_default_volume(obs, mic, MIXER_DB["mic"])
     if mics:
         info(f"Micro ({', '.join(mics)}) : réduction de bruit, compresseur, limiteur")
-    for name in (special.get("desktop1"), special.get("desktop2")):
-        if not name:
-            continue
+
+    desktops = [n for n in (special.get("desktop1"), special.get("desktop2")) if n]
+    for name in desktops:
         ensure_filters(obs, name, DESKTOP_FILTERS, kinds)
-        if set_default_volume(obs, name, MIXER_DB["desktop"]):
-            info(f"{name!r} à {MIXER_DB['desktop']:+.0f} dB pour que ta voix passe au-dessus du jeu")
-        info(f"{name!r} : limiteur anti-saturation")
+        set_default_volume(obs, name, MIXER_DB["desktop"])
+
+    # Fenetre capturee par « Capture du jeu » : son .exe sert aussi a capturer son son, et rien d'autre.
+    capture = obs.call("GetInputSettings", inputName=SRC_GAME)["inputSettings"]
+    window = capture.get("window", "") if capture.get("capture_mode") == "window" else ""
+    exe = decode_window_part((window.split(":") + ["", ""])[2]) if window else ""
+    app_kind = "wasapi_process_output_capture"
+    game_audio = bool(exe) and any(k == app_kind or k.startswith(app_kind + "_v") for k in input_kinds)
+
+    if game_audio:
+        scene = cfg["scenes"]["game"]
+        item = obs.ensure_input(scene, SRC_GAME_AUDIO, resolve_kind(input_kinds, app_kind),
+                                {"window": window, "priority": WINDOW_PRIORITY_EXE})
+        obs.call("SetSceneItemLocked", sceneName=scene, sceneItemId=item, sceneItemLocked=True)
+        ensure_filters(obs, SRC_GAME_AUDIO, DESKTOP_FILTERS, kinds)
+        set_default_volume(obs, SRC_GAME_AUDIO, MIXER_DB["desktop"])
+        # Le son du bureau (Discord, navigateur, notifications...) ne part plus sur le stream.
+        ours = set(MUTED_FILE.read_text(encoding="utf-8").splitlines()) if MUTED_FILE.exists() else set()
+        muted = set(cfg.get("desktop_muted_by_strim") or [])
+        for name in desktops:
+            if name in ours:
+                muted.add(name)  # coupe par le script Lua (Starting soon) : il ne doit plus le remettre
+            elif not obs.call("GetInputMute", inputName=name)["inputMuted"]:
+                obs.call("SetInputMute", inputName=name, inputMuted=True)
+                muted.add(name)
+        if ours & set(desktops):
+            MUTED_FILE.write_text("\n".join(sorted(ours - set(desktops))), encoding="utf-8")
+        cfg["desktop_muted_by_strim"] = sorted(muted)
+        info(f"Son : uniquement celui du jeu ({Path(exe).name}), à {MIXER_DB['desktop']:+.0f} dB avec un "
+             "limiteur ; son du bureau coupé (Discord, navigateur… ne passent pas sur le stream)")
+    else:
+        # Jeu inconnu (capture plein ecran) : on garde le son du bureau, sinon le stream serait muet.
+        if SRC_GAME_AUDIO in obs.inputs():
+            found = obs.try_call("GetSceneItemId", sceneName=cfg["scenes"]["game"], sourceName=SRC_GAME_AUDIO)
+            if found:
+                obs.call("SetSceneItemEnabled", sceneName=cfg["scenes"]["game"],
+                         sceneItemId=found["sceneItemId"], sceneItemEnabled=False)
+        for name in cfg.pop("desktop_muted_by_strim", None) or []:
+            if name in desktops:
+                obs.call("SetInputMute", inputName=name, inputMuted=False)
+        if not exe:
+            info(f"Son du bureau à {MIXER_DB['desktop']:+.0f} dB avec un limiteur (précise le jeu pour "
+                 "n'envoyer que son son : ./strim <jeu>)")
+        else:
+            warn("Capture du son d'une application indisponible (OBS 28+ et Windows 10 2004+) : "
+                 "tout le son du bureau part sur le stream.")
 
 
 def profile_param(obs: Obs, category: str, name: str) -> str:
@@ -1083,7 +1205,8 @@ def update_twitch(cfg: dict, client, game: dict | None, game_key: str | None, ga
     if client is None:
         warn("Catégorie/titre Twitch non mis à jour : connecte ton compte une fois avec  ./strim --twitch")
         return
-    title = cfg["titles"].get(game_key or "") or cfg["titles"].get("default")
+    # Priorite : titre que tu as choisi pour ce jeu (panneau Stream, --titre), puis celui du catalogue.
+    title = cfg["titles"].get(game_key or "") or (game or {}).get("stream_title") or cfg["titles"].get("default")
     try:
         game_id, category = client.find_category(game.get("twitch_category") or game["name"]) if game else (None, None)
         if not title and game and game_key:
@@ -1119,7 +1242,7 @@ def sync_lua(cfg: dict) -> bool:
     return False
 
 
-def preflight(obs: Obs) -> None:
+def preflight(obs: Obs, cfg: dict) -> None:
     """Verifications rapides avant de lancer le stream."""
     service = obs.try_call("GetStreamServiceSettings") or {}
     if not (service.get("streamServiceSettings") or {}).get("key"):
@@ -1128,6 +1251,7 @@ def preflight(obs: Obs) -> None:
     if not mics:
         warn("Aucun micro configuré : OBS > Paramètres > Audio > Micro/Auxiliaire.")
     ours = set(MUTED_FILE.read_text(encoding="utf-8").splitlines()) if MUTED_FILE.exists() else set()
+    ours |= set(cfg.get("desktop_muted_by_strim") or [])
     desktop = obs.call("GetSpecialInputs").get("desktop1")
     for name in [desktop, *mics]:
         if name and name not in ours and obs.call("GetInputMute", inputName=name)["inputMuted"]:
@@ -1183,6 +1307,7 @@ def main(argv: list[str]) -> int:
         info(f"Compte Twitch connecté : {login}")
 
     print("Configuration d'OBS...")
+    clear_stuck_obs()
     if not obs_running():
         fix_obs_twitch_account()  # avant le lancement : OBS reecrit sa config en quittant
         dock_added = install_stream_dock(cfg)
@@ -1220,7 +1345,7 @@ def main(argv: list[str]) -> int:
              f"URL : {stream_dock_url(cfg)}")
     twitch = connect_twitch(cfg)
     setup_alerts(obs, cfg, kinds, W, H, twitch)
-    setup_audio(obs)
+    setup_audio(obs, cfg, kinds)
     setup_replay(obs)
     save_json(CONFIG_FILE, cfg)
 
@@ -1243,7 +1368,7 @@ def main(argv: list[str]) -> int:
         update_twitch(cfg, twitch, game, game_key, games)
 
     save_json(CONFIG_FILE, cfg)  # jetons Twitch eventuellement rafraichis
-    preflight(obs)
+    preflight(obs, cfg)
 
     if streaming:
         info("Stream en cours : scène active inchangée")

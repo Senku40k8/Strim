@@ -1,5 +1,5 @@
 {
-  "_aide": "Catalogue des jeux pour ./strim <jeu>. exe = executable capture. deaths = afficher le compteur de morts. overlay.top / overlay.bottom = zone verticale (en px sur 1080) de la colonne de droite (compteur, webcam, chat), pour ne pas masquer l'interface du jeu. twitch_category = nom de la categorie Twitch si different de name. death_screen = you_died pour compter les morts automatiquement (ecran YOU DIED).",
+  "_aide": "Catalogue des jeux pour ./strim <jeu>. exe = executable capture. deaths = afficher le compteur de morts. overlay.top / overlay.bottom = zone verticale (en px sur 1080) de la colonne de droite (compteur, webcam, chat), pour ne pas masquer l'interface du jeu. twitch_category = nom de la categorie Twitch si different de name. death_screen = you_died pour compter les morts automatiquement (ecran YOU DIED). stream_title = titre du stream par defaut pour ce jeu (un titre change dans le panneau Stream ou avec --titre reste prioritaire).",
   "eldenring": {
     "name": "Elden Ring",
     "exe": "eldenring.exe",
@@ -69,6 +69,7 @@
     "title": "VALORANT  ",
     "deaths": false,
     "aliases": ["valo"],
+    "stream_title": "Valo sur les serveurs canadiens",
     "overlay": { "top": 340, "bottom": 900 }
   },
   "lol": {
@@ -105,5 +106,19 @@
     "title": "Minecraft",
     "deaths": false,
     "aliases": ["mc"]
+  },
+  "mhwilds": {
+    "name": "Monster Hunter Wilds",
+    "exe": "MonsterHunterWilds.exe",
+    "deaths": false,
+    "aliases": ["mh", "monsterhunter", "wilds", "mhwilds"],
+    "stream_title": "je régule l'environnement"
+  },
+  "cyberpunk": {
+    "name": "Cyberpunk 2077",
+    "exe": "Cyberpunk2077.exe",
+    "deaths": false,
+    "aliases": ["cyberpunk2077", "cp2077", "cp"],
+    "stream_title": "A la recherche d'une cyber-piquouze pour mon cyber-paf"
   }
 }
