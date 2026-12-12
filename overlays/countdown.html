@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Compte à rebours et contrôle (overlay OBS)</title>
+<!--
+  Page de controle de strim, dans la scene Starting soon (source "Compte a rebours").
+  1. Compte a rebours : a zero, bascule sur la scene de jeu si le Starting soon est encore a l'antenne.
+  2. Execute les raccourcis envoyes par obs/strim.lua (evenements de la source navigateur) :
+       strim-toggle-scene  -> Jeu <-> Starting soon        (F10)
+       strim-stream-start  -> lance le stream               (Shift+F10)
+       strim-stream-stop   -> coupe le stream               (Shift+F10 deux fois)
+  Tout passe par l'API window.obsstudio (niveau d'acces "tout"), traitee par OBS sans rien bloquer :
+  un script qui change de scene directement depuis un raccourci peut figer OBS.
+  Parametres d'URL : end (heure de fin, secondes Unix ; 0 = rien), from (scene Starting soon),
+                     to (scene de jeu), format ("{t}" = mm:ss), size (taille du texte en px)
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  #t {
+    position: absolute; left: 0; right: 0; top: 50px; text-align: center;
+    font: 64px/1 "Arial Black", "Segoe UI Black", sans-serif; color: #fff; letter-spacing: 2px;
+    -webkit-text-stroke: 3px #000; paint-order: stroke fill;
+    text-shadow: 0 4px 10px rgba(0, 0, 0, 0.6);
+  }
+</style>
+</head>
+<body>
+<div id="t"></div>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+const END = Number(params.get("end") || 0) * 1000;
+const FROM = params.get("from") || "";
+const TO = params.get("to") || "";
+const FORMAT = params.get("format") || "STARTING IN {t}";
+const el = document.getElementById("t");
+if (params.get("size")) el.style.fontSize = `${Number(params.get("size"))}px`;
+
+// Deja termine au chargement (OBS relance, page rechargee...) : on n'affiche rien et on ne bascule pas.
+let active = END > Date.now();
+
+const obs = window.obsstudio || {};
+
+function switchToGame() {
+  if (!obs.getCurrentScene || !obs.setCurrentScene || !TO) return;
+  // Seulement si le Starting soon est encore a l'antenne (pas si tu as deja change de scene).
+  obs.getCurrentScene((scene) => { if (scene && scene.name === FROM) obs.setCurrentScene(TO); });
+}
+
+// F10 : Jeu -> Starting soon, sinon -> Jeu. Un changement manuel annule le compte a rebours.
+window.addEventListener("strim-toggle-scene", () => {
+  if (!obs.getCurrentScene || !obs.setCurrentScene) return;
+  active = false;
+  el.textContent = "";
+  obs.getCurrentScene((scene) => obs.setCurrentScene(scene && scene.name === TO ? FROM : TO));
+});
+window.addEventListener("strim-stream-start", () => { if (obs.startStreaming) obs.startStreaming(); });
+window.addEventListener("strim-stream-stop", () => { if (obs.stopStreaming) obs.stopStreaming(); });
+
+function tick() {
+  if (!active) { el.textContent = ""; return; }
+  const remaining = Math.ceil((END - Date.now()) / 1000);
+  if (remaining <= 0) {
+    active = false;
+    el.textContent = "";
+    switchToGame();
+    return;
+  }
+  const mm = String(Math.floor(remaining / 60)).padStart(2, "0");
+  const ss = String(remaining % 60).padStart(2, "0");
+  el.textContent = FORMAT.replace("{t}", `${mm}:${ss}`);
+}
+tick();
+setInterval(tick, 250);
+</script>
+</body>
+</html>

@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Strim - Musique</title>
+<!--
+  Musique pilotee par le chat Twitch (servie par service.py sur http://localhost : YouTube refuse
+  de jouer depuis une page file://).
+  Les viewers choisissent un style (catalogue : music.json), ajoutent des morceaux a la file,
+  passent, mettent en pause et reglent le volume. Commandes : voir HELP ci-dessous.
+  URL : music.html?channel=nom[&volume=30]
+-->
+<style>
+  :root { --size: 20px; --accent: #9b6bff; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
+    font: 600 var(--size)/1.3 "Segoe UI", system-ui, sans-serif; color: #fff; }
+  #wrap { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column;
+    gap: 8px; align-items: stretch; }
+  .box { background: rgba(12, 10, 20, .78); border-radius: 12px; padding: 10px 14px;
+    box-shadow: 0 4px 18px rgba(0,0,0,.45); }
+  #panel { opacity: 0; transform: translateY(10px); transition: opacity .3s, transform .3s;
+    font-size: .85em; border-left: 4px solid var(--accent); }
+  #panel.show { opacity: 1; transform: none; }
+  #panel b { color: #d7c4ff; }
+  #card { display: flex; gap: 12px; align-items: center; }
+  #icon { font-size: 1.6em; line-height: 1; color: var(--accent); width: 1.2em; text-align: center; }
+  #card.paused #icon { color: #888; }
+  #text { min-width: 0; flex: 1; }
+  #title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #sub { font-size: .7em; font-weight: 500; color: #bbb; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; }
+  /* Lecteurs YouTube invisibles mais dans la page : hors ecran, Chromium ne les demarre pas. */
+  #players { position: absolute; left: 0; top: 0; width: 200px; height: 200px; opacity: 0;
+    pointer-events: none; z-index: -1; }
+  #players iframe { width: 200px; height: 200px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="panel" class="box"></div>
+  <div id="card" class="box">
+    <div id="icon">♪</div>
+    <div id="text"><div id="title">Musique…</div><div id="sub">!musique pour choisir le style</div></div>
+  </div>
+</div>
+<div id="players"><div id="player"></div><div id="scout"></div></div>
+<script>
+const params = new URLSearchParams(location.search);
+const channel = (params.get("channel") || "").toLowerCase().replace(/^#/, "");
+if (params.get("size")) document.documentElement.style.setProperty("--size", `${Number(params.get("size"))}px`);
+const STORE = "strim-music";
+const VOL_STEP = 10;
+const USER_COOLDOWN_MS = 1500;
+const IDS_TTL_MS = 24 * 3600 * 1000;
+
+const $ = (id) => document.getElementById(id);
+const dbg = (msg) => { if (params.get("debug")) console.log("strim-music: " + msg); };
+const norm = (s) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const key = (s) => norm(s).replace(/[^a-z0-9]/g, "");
+
+let catalog = { styles: {}, default: null, credit: "" };
+let aliases = {}; // alias normalise -> cle du style
+const saved = JSON.parse(localStorage.getItem(STORE) || "{}");
+const state = {
+  style: saved.style || null,
+  volume: Number.isFinite(saved.volume) ? saved.volume : Number(params.get("volume") ?? 30),
+  paused: !!saved.paused,
+  queue: Array.isArray(saved.queue) ? saved.queue : [],
+};
+const save = () => localStorage.setItem(STORE, JSON.stringify(state));
+const recent = []; // derniers morceaux joues (evite les repetitions)
+const bad = new Set(); // videos impossibles a lire ici
+let player, scout, ready = false, current = null, errorsInRow = 0;
+
+// ------------------------------------------------------------------ affichage
+let panelTimer;
+function panel(html, ms = 6000) {
+  const el = $("panel");
+  el.innerHTML = html;
+  el.classList.add("show");
+  clearTimeout(panelTimer);
+  panelTimer = setTimeout(() => el.classList.remove("show"), ms);
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const label = (k) => (catalog.styles[k] || {}).label || k;
+
+function cleanTitle(raw) {
+  // "Artiste - Titre | Genre | NCS - Copyright Free Music" -> "Artiste - Titre"
+  return (raw || "").split("|")[0].replace(/\[NCS.*?\]/gi, "").trim() || raw || "";
+}
+
+function render() {
+  $("card").classList.toggle("paused", state.paused);
+  $("icon").textContent = state.paused ? "⏸" : "♪";
+  $("title").textContent = current ? current.title : "Musique…";
+  const bits = [label(state.style), `vol ${state.volume} %`];
+  if (state.queue.length) bits.push(`file : ${state.queue.length}`);
+  bits.push("!musique");
+  if (catalog.credit) bits.push(catalog.credit);
+  $("sub").textContent = bits.join(" · ");
+}
+
+function helpText() {
+  const list = Object.keys(catalog.styles).map((k) => `<b>${esc(k)}</b>`).join(", ");
+  return `Styles : ${list}<br>!style rock · !ajoute rap · !skip · !pause · !play · !vol 50 · !vol+ · !vol- · !file · !son`;
+}
+
+// ------------------------------------------------------------------ YouTube
+const idsCache = JSON.parse(localStorage.getItem(STORE + "-ids") || "{}");
+let scoutChain = Promise.resolve();
+
+function playlistIds(list) {
+  const hit = idsCache[list];
+  if (hit && Date.now() - hit.t < IDS_TTL_MS && hit.ids.length) return Promise.resolve(hit.ids);
+  // Le lecteur « eclaireur » charge la playlist sans la jouer, pour en lire la liste des videos.
+  scoutChain = scoutChain.then(() => new Promise((resolve) => {
+    let done = false;
+    const finish = (ids) => {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      if (ids && ids.length) {
+        idsCache[list] = { t: Date.now(), ids };
+        localStorage.setItem(STORE + "-ids", JSON.stringify(idsCache));
+      }
+      resolve(ids || []);
+    };
+    scout.cuePlaylist({ listType: "playlist", list });
+    const started = Date.now();
+    const poll = setInterval(() => {
+      const ids = scout.getPlaylist && scout.getPlaylist();
+      if (ids && ids.length) finish(ids);
+      else if (Date.now() - started > 10000) finish([]);
+    }, 300);
+  }));
+  return scoutChain;
+}
+
+async function pickTrack(style) {
+  const lists = [...((catalog.styles[style] || {}).playlists || [])].sort(() => Math.random() - 0.5);
+  for (const list of lists) {
+    const ids = (await playlistIds(list)).filter((id) => !bad.has(id));
+    if (!ids.length) continue;
+    const fresh = ids.filter((id) => !recent.includes(id));
+    const pool = fresh.length ? fresh : ids;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  return null;
+}
+
+async function playStyle(style, by) {
+  const id = await pickTrack(style);
+  if (!id) { panel(`Aucun morceau disponible pour <b>${esc(label(style))}</b>`); return; }
+  state.style = style;
+  current = { id, title: "Chargement…", style, by };
+  recent.push(id); if (recent.length > 30) recent.shift();
+  if (state.paused) state.paused = false;
+  save(); render();
+  if (!player) {
+    // Cree au premier morceau : un lecteur YouTube sans video ne signale jamais qu'il est pret.
+    player = new YT.Player("player", { width: 200, height: 200, videoId: id, playerVars: PLAYER_VARS,
+      events: { onReady: () => { player.setVolume(state.volume); player.playVideo(); },
+                onStateChange: onPlayerState, onError: onPlayerError } });
+  } else {
+    player.setVolume(state.volume);
+    player.loadVideoById(id);
+  }
+}
+
+function next() {
+  if (!ready) return;
+  const item = state.queue.shift();
+  save();
+  if (item) {
+    playStyle(item.style, item.by);
+    panel(`À la demande de <b>${esc(item.by)}</b> : ${esc(label(item.style))}`, 5000);
+  } else {
+    playStyle(state.style || catalog.default);
+  }
+}
+
+function onPlayerState(e) {
+  if (e.data === YT.PlayerState.PLAYING) {
+    errorsInRow = 0;
+    const data = player.getVideoData();
+    dbg("lecture : " + (data && data.title));
+    if (current && data && data.title) { current.title = cleanTitle(data.title); render(); }
+    if (state.paused) player.pauseVideo();
+  } else if (e.data === YT.PlayerState.ENDED) {
+    next();
+  }
+}
+
+function onPlayerError(e) {
+  dbg("erreur lecteur " + (e && e.data));
+  if (current) bad.add(current.id);
+  errorsInRow += 1;
+  // Video retiree ou non integrable : on passe a la suivante (pause si tout echoue).
+  setTimeout(next, errorsInRow > 5 ? 30000 : 1000);
+}
+
+const PLAYER_VARS = { autoplay: 1, controls: 0, disablekb: 1, fs: 0, rel: 0, iv_load_policy: 3,
+                      playsinline: 1 };
+
+window.onYouTubeIframeAPIReady = () => {
+  dbg("api prete");
+  // L'eclaireur demarre sur une playlist (sinon il ne devient jamais pret) ; il ne joue rien.
+  const style = catalog.styles[state.style] ? state.style : catalog.default;
+  const first = ((catalog.styles[style] || Object.values(catalog.styles)[0] || {}).playlists || [])[0];
+  scout = new YT.Player("scout", { width: 200, height: 200,
+    playerVars: { ...PLAYER_VARS, autoplay: 0, listType: "playlist", list: first },
+    events: { onReady: () => { scout.mute(); start(); } } });
+};
+
+function start() {
+  ready = true;
+  dbg("lecteurs prets");
+  if (!catalog.styles[state.style]) state.style = catalog.default || Object.keys(catalog.styles)[0];
+  render();
+  next();
+}
+
+// ------------------------------------------------------------------ commandes
+const lastUse = new Map();
+
+function findStyle(arg) {
+  const k = key(arg);
+  if (!k) return null;
+  if (catalog.styles[k]) return k;
+  return aliases[k] || null;
+}
+
+function unknownStyle(arg) {
+  panel(`Style inconnu : <b>${esc(arg)}</b><br>${helpText()}`, 9000);
+}
+
+function handle(user, text) {
+  const m = norm(text).trim().match(/^!([a-z+\-]+)\s*(.*)$/);
+  if (!m) return;
+  let [, cmd, arg] = m;
+  if (cmd.endsWith("+") || cmd.endsWith("-")) { arg = cmd.slice(-1); cmd = cmd.slice(0, -1); }
+  const known = ["musique", "music", "styles", "style", "ajoute", "ajouter", "add", "sr", "file", "queue",
+    "skip", "suivant", "next", "pause", "stop", "play", "reprendre", "resume", "vol", "volume",
+    "son", "song", "titre", "musiqueinfo"];
+  if (!known.includes(cmd)) return;
+  const now = Date.now();
+  if (now - (lastUse.get(user) || 0) < USER_COOLDOWN_MS) return;
+  lastUse.set(user, now);
+  if (!ready) return;
+  const who = `<b>${esc(user)}</b>`;
+
+  switch (cmd) {
+    case "musique": case "music":
+      if (!arg) { panel(helpText(), 10000); return; }
+      // !musique rock = !style rock
+    // falls through
+    case "style": {
+      if (!arg) { panel(helpText(), 10000); return; }
+      const s = findStyle(arg);
+      if (!s) return unknownStyle(arg);
+      playStyle(s, user);
+      panel(`${who} passe la musique en <b>${esc(label(s))}</b>`);
+      return;
+    }
+    case "styles":
+      panel(helpText(), 10000); return;
+    case "ajoute": case "ajouter": case "add": case "sr": case "file": case "queue": {
+      if (!arg) {
+        const list = state.queue.map((q, i) => `${i + 1}. ${esc(label(q.style))} (${esc(q.by)})`).join("<br>");
+        panel(list ? `File d'attente :<br>${list}` : "File d'attente vide : !ajoute rock", 8000);
+        return;
+      }
+      const s = findStyle(arg);
+      if (!s) return unknownStyle(arg);
+      state.queue.push({ style: s, by: user });
+      save(); render();
+      panel(`${who} a ajouté un morceau <b>${esc(label(s))}</b> à la file d'attente (n° ${state.queue.length})`);
+      return;
+    }
+    case "skip": case "suivant": case "next":
+      panel(`${who} passe au morceau suivant`, 4000);
+      next(); return;
+    case "pause": case "stop":
+      if (state.paused) return;
+      state.paused = true; if (player) player.pauseVideo(); save(); render();
+      panel(`${who} a mis la musique en pause (!play pour relancer)`, 5000); return;
+    case "play": case "reprendre": case "resume":
+      if (!state.paused) return;
+      state.paused = false; if (player) player.playVideo(); save(); render();
+      panel(`${who} relance la musique`, 4000); return;
+    case "vol": case "volume": {
+      let v;
+      if (arg === "+" || arg === "plus") v = state.volume + VOL_STEP;
+      else if (arg === "-" || arg === "moins") v = state.volume - VOL_STEP;
+      else if (/^\d+/.test(arg)) v = parseInt(arg, 10);
+      else { panel(`Volume : ${state.volume} % (!vol 0 à 100, !vol+, !vol-)`, 5000); return; }
+      state.volume = Math.max(0, Math.min(100, v));
+      if (player) player.setVolume(state.volume); save(); render();
+      panel(`${who} règle le volume à <b>${state.volume} %</b>`, 4000); return;
+    }
+    case "son": case "song": case "titre": case "musiqueinfo":
+      panel(current ? `En cours : <b>${esc(current.title)}</b> (${esc(label(current.style))})` : "Aucune musique", 6000);
+      return;
+  }
+}
+
+// Commandes envoyees par OBS (./strim --test-musique "!style rock").
+window.addEventListener("strim-music-command", (e) => {
+  const d = e.detail || {};
+  handle(d.user || "test", d.text || "");
+});
+
+// ------------------------------------------------------------------ chat Twitch (anonyme, lecture seule)
+function parseTags(raw) {
+  const tags = {};
+  for (const pair of raw.split(";")) {
+    const i = pair.indexOf("=");
+    tags[pair.slice(0, i)] = pair.slice(i + 1).replace(/\\s/g, " ").replace(/\\:/g, ";").replace(/\\\\/g, "\\");
+  }
+  return tags;
+}
+
+function parseLine(line) {
+  let rest = line, tags = {}, prefix = "";
+  if (rest.startsWith("@")) { const sp = rest.indexOf(" "); tags = parseTags(rest.slice(1, sp)); rest = rest.slice(sp + 1); }
+  if (rest.startsWith(":")) { const sp = rest.indexOf(" "); prefix = rest.slice(1, sp); rest = rest.slice(sp + 1); }
+  const ti = rest.indexOf(" :");
+  const trailing = ti >= 0 ? rest.slice(ti + 2) : null;
+  const [command] = (ti >= 0 ? rest.slice(0, ti) : rest).split(" ");
+  return { tags, prefix, command, trailing };
+}
+
+let ws, retryDelay = 1000;
+function connect() {
+  ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+  ws.onopen = () => {
+    retryDelay = 1000;
+    ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
+    ws.send("PASS SCHMOOPIIE");
+    ws.send(`NICK justinfan${Math.floor(10000 + Math.random() * 80000)}`);
+    ws.send(`JOIN #${channel}`);
+  };
+  ws.onmessage = (event) => {
+    for (const line of event.data.split("\r\n")) {
+      if (!line) continue;
+      const msg = parseLine(line);
+      if (msg.command === "PING") ws.send(`PONG :${msg.trailing || "tmi.twitch.tv"}`);
+      else if (msg.command === "PRIVMSG" && (msg.trailing || "").startsWith("!")) {
+        handle(msg.tags["display-name"] || msg.prefix.split("!")[0], msg.trailing);
+      } else if (msg.command === "RECONNECT") ws.close();
+    }
+  };
+  ws.onclose = () => { setTimeout(connect, retryDelay); retryDelay = Math.min(retryDelay * 2, 30000); };
+}
+
+// ------------------------------------------------------------------ demarrage
+fetch("music.json", { cache: "no-store" })
+  .then((r) => r.json())
+  .then((data) => {
+    catalog = data;
+    for (const [k, s] of Object.entries(catalog.styles)) {
+      aliases[key(k)] = k;
+      aliases[key(s.label)] = k;
+      for (const a of s.aliases || []) aliases[key(a)] = k;
+    }
+    render();
+    const tag = document.createElement("script");
+    tag.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(tag);
+  })
+  .catch(() => { $("title").textContent = "music.json introuvable"; });
+
+if (/^[a-z0-9_]{3,25}$/.test(channel)) connect();
+</script>
+</body>
+</html>

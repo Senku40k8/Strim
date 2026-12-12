@@ -1,0 +1,67 @@
+{
+  "_aide": "Styles de musique que les viewers peuvent choisir (!style rock, !ajoute rap...). Chaque style liste des playlists YouTube (identifiant apres list= dans le lien). N'ajoute QUE de la musique autorisee sur Twitch : sinon, son coupe sur les VOD ou avertissement DMCA. Playlists actuelles : chaine officielle NoCopyrightSounds (NCS), libre pour Twitch en creditant les artistes (https://ncs.io/usage-policy).",
+  "default": "chill",
+  "credit": "Musique : NCS (ncs.io)",
+  "styles": {
+    "chill": {
+      "label": "Chill",
+      "aliases": ["calme", "relax", "detente", "lofi", "study"],
+      "playlists": ["PLRBp0Fe2Gpgk7O6UHMxIxwnOqVu6yyx6S", "PLRBp0Fe2GpgnRZpKULnyDQv9e_q41M6St"]
+    },
+    "electro": {
+      "label": "Électro",
+      "aliases": ["edm", "dance", "electronique"],
+      "playlists": ["PLRBp0Fe2GpglBI6sZxi8kagjLLQQDAP7C", "PLRBp0Fe2Gpgm_u2w2a2isHw29SugZ34cD"]
+    },
+    "rock": {
+      "label": "Rock",
+      "aliases": ["electrorock", "alternatif"],
+      "playlists": ["PLRBp0Fe2GpgnZLjzU_ljqbIybImMgRBGg"]
+    },
+    "rap": {
+      "label": "Rap",
+      "aliases": ["hiphop", "pluggnb", "rnb"],
+      "playlists": ["PLRBp0Fe2GpgmcS2npLZXJCyJxPdkwX4Bc"]
+    },
+    "trap": {
+      "label": "Trap",
+      "aliases": [],
+      "playlists": ["PLRBp0Fe2Gpgldp6wTkEHOmuk_l1_8OCgw", "PLRBp0Fe2Gpgn-P3mtU_2b6h-qpCclV5KE"]
+    },
+    "phonk": {
+      "label": "Phonk",
+      "aliases": [],
+      "playlists": ["PLRBp0Fe2GpgluLnaBf1dSvXqIg974OGvi"]
+    },
+    "house": {
+      "label": "House",
+      "aliases": ["futurehouse"],
+      "playlists": ["PLRBp0Fe2GpgmoBCN3MTdwg4EiJmgxYy6e", "PLRBp0Fe2GpgnQfsrvd9ZQQOz4mneH_q8S"]
+    },
+    "dubstep": {
+      "label": "Dubstep",
+      "aliases": ["dub"],
+      "playlists": ["PLRBp0Fe2GpglUutZqkYH-5ktuFJ4FKZ60", "PLRBp0Fe2GpgmQSEKUI803X73eoRqkMM0C"]
+    },
+    "dnb": {
+      "label": "Drum & Bass",
+      "aliases": ["drumandbass", "drum", "drumnbass"],
+      "playlists": ["PLRBp0Fe2GpgleasyNsblE57aQt8xlEoVK", "PLRBp0Fe2GpgnhIae9JXwaIgEUlJMaz-dq"]
+    },
+    "pop": {
+      "label": "Pop",
+      "aliases": ["dancepop"],
+      "playlists": ["PLRBp0Fe2GpgkV5lKVL5z7wqNd3V1L-L5E", "PLRBp0Fe2GpgkNhP40QLicaaSfyNWvcFq8"]
+    },
+    "hype": {
+      "label": "Hype",
+      "aliases": ["epic", "epique", "boss", "gym", "motivation", "vener", "angry"],
+      "playlists": ["PLRBp0Fe2GpgnbkDuqj0WnwNLVocZg7KX-", "PLRBp0Fe2GpgnFlUNyjLKFKUPr01s17BU2", "PLRBp0Fe2Gpgk8lQSVeYKjjlRvUK_S7qLJ"]
+    },
+    "ambient": {
+      "label": "Ambient",
+      "aliases": ["ambiance", "zen", "meditation"],
+      "playlists": ["PLRBp0Fe2GpglrropaxrDTv6S3YoTBWYra"]
+    }
+  }
+}

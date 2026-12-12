@@ -16,8 +16,9 @@ import webbrowser
 
 AUTH = "https://id.twitch.tv/oauth2"
 HELIX = "https://api.twitch.tv/helix"
-# Categorie/titre du stream + lecture des follows (alertes).
-SCOPES = "channel:manage:broadcast moderator:read:followers"
+# Categorie/titre du stream, lecture des follows (alertes), creation de clips (touche F8).
+SCOPES = "channel:manage:broadcast moderator:read:followers clips:edit"
+FOLLOWS_SCOPE = "moderator:read:followers"
 
 SETUP_HELP = """\
 Connexion a Twitch (une seule fois) pour changer automatiquement la categorie et le titre du stream.
@@ -136,6 +137,23 @@ class Twitch:
         return _request(method, url, body=body, headers={
             "Authorization": f"Bearer {self.tw['access_token']}", "Client-Id": self.tw["client_id"]})
 
+    def get_channel(self) -> dict:
+        """Titre et categorie actuels : {"title", "game_id", "game_name"}."""
+        status, res = self._helix("GET", "channels", {"broadcaster_id": self.user_id})
+        data = res.get("data") or []
+        if status != 200 or not data:
+            raise TwitchError(f"Infos de la chaine illisibles ({res.get('message', status)})")
+        return {k: data[0].get(k, "") for k in ("title", "game_id", "game_name")}
+
+    def search_categories(self, query: str, limit: int = 8) -> list[dict]:
+        status, res = self._helix("GET", "search/categories", {"query": query, "first": limit})
+        if status != 200:
+            raise TwitchError(f"Recherche refusee ({res.get('message', status)})")
+        q = _norm(query)
+        found = [{"id": c["id"], "name": c["name"]} for c in res.get("data") or []]
+        # Nom exact d'abord, puis ceux qui commencent par la recherche, puis l'ordre de Twitch.
+        return sorted(found, key=lambda c: (_norm(c["name"]) != q, not _norm(c["name"]).startswith(q)))
+
     def find_category(self, name: str) -> tuple[str, str]:
         status, res = self._helix("GET", "search/categories", {"query": name, "first": 10})
         data = res.get("data") or []
@@ -143,6 +161,17 @@ class Twitch:
             raise TwitchError(f"Categorie Twitch introuvable : {name!r}")
         best = next((c for c in data if _norm(c["name"]) == _norm(name)), data[0])
         return best["id"], best["name"]
+
+    def create_clip(self) -> str:
+        """Cree un clip des ~30 dernieres secondes du live ; renvoie son lien. Le stream doit etre en cours."""
+        status, res = self._helix("POST", "clips", {"broadcaster_id": self.user_id})
+        if status == 401:  # jeton expire entre-temps
+            self._refresh()
+            status, res = self._helix("POST", "clips", {"broadcaster_id": self.user_id})
+        data = res.get("data") or []
+        if status != 202 or not data:
+            raise TwitchError(f"Clip refuse par Twitch ({res.get('message', status)})")
+        return f"https://clips.twitch.tv/{data[0]['id']}"
 
     def update_channel(self, *, game_id: str | None = None, title: str | None = None) -> None:
         body = {k: v for k, v in (("game_id", game_id), ("title", title)) if v}

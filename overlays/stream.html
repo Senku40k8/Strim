@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Stream</title>
+<!--
+  Panneau « Stream » d'OBS (Docks) : titre et jeu (categorie) de la chaine Twitch.
+  Servi par service.py ; l'adresse contient le jeton secret apres le # (jamais envoye sur le reseau).
+-->
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 10px; background: #1d1f26; color: #e6e6eb;
+    font: 13px/1.4 "Segoe UI", system-ui, sans-serif; }
+  label { display: block; margin: 8px 0 4px; color: #a9abb8; font-size: 12px; }
+  input { box-sizing: border-box; width: 100%; padding: 7px 9px; border-radius: 4px;
+    border: 1px solid #3c404d; background: #2a2d37; color: #fff; font: inherit; }
+  input:focus { outline: none; border-color: #476be6; }
+  #suggest { list-style: none; margin: 2px 0 0; padding: 0; border-radius: 4px; background: #2a2d37;
+    border: 1px solid #3c404d; max-height: 210px; overflow: auto; }
+  #suggest:empty { display: none; }
+  #suggest li { padding: 6px 9px; cursor: pointer; }
+  #suggest li:hover, #suggest li.on { background: #476be6; }
+  .row { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+  button { padding: 7px 14px; border: 0; border-radius: 4px; background: #476be6; color: #fff;
+    font: 600 13px "Segoe UI", sans-serif; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.ghost { background: #3c404d; }
+  #status { margin-top: 10px; min-height: 18px; font-size: 12px; color: #a9abb8; }
+  #status.ok { color: #6fd08c; } #status.err { color: #ff7b7b; }
+  #current { font-size: 12px; color: #a9abb8; margin-bottom: 6px; }
+  #current b { color: #e6e6eb; }
+</style>
+</head>
+<body>
+<div id="current">Chargement…</div>
+<label for="title">Titre du stream</label>
+<input id="title" maxlength="140" autocomplete="off">
+<label for="game">Jeu (catégorie Twitch)</label>
+<input id="game" autocomplete="off" placeholder="Tape pour chercher…">
+<ul id="suggest"></ul>
+<div class="row">
+  <button id="save">Mettre à jour</button>
+  <button id="reload" class="ghost" title="Relire les infos actuelles sur Twitch">↻</button>
+</div>
+<div id="status"></div>
+<script>
+const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+const $ = (id) => document.getElementById(id);
+let login = "", gameId = null, original = { title: "", game_id: "" }, searchTimer, searchSeq = 0, active = -1;
+
+function status(text, kind = "") { $("status").textContent = text; $("status").className = kind; }
+
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: { "X-Strim-Token": token, "Content-Type": "application/json" },
+                                  body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+  return data;
+}
+
+function showCurrent(ch) {
+  original = { title: ch.title || "", game_id: ch.game_id || "" };
+  if (ch.login) login = ch.login;
+  $("current").innerHTML = "";
+  const b = document.createElement("b");
+  b.textContent = ch.game_name || "aucune catégorie";
+  $("current").append(`Sur twitch.tv/${login} : `, b);
+  $("title").value = ch.title || "";
+  $("game").value = ch.game_name || "";
+  gameId = ch.game_id || null;
+}
+
+async function load() {
+  status("");
+  try { showCurrent(await api("GET", "/api/channel")); }
+  catch (e) { $("current").textContent = ""; status(e.message, "err"); }
+}
+
+function renderSuggest(list) {
+  const ul = $("suggest");
+  ul.replaceChildren();
+  active = -1;
+  for (const c of list) {
+    const li = document.createElement("li");
+    li.textContent = c.name;
+    li.onmousedown = (ev) => { ev.preventDefault(); pick(c); };
+    ul.append(li);
+  }
+  ul._items = list;
+}
+
+function pick(c) {
+  gameId = c.id;
+  $("game").value = c.name;
+  renderSuggest([]);
+}
+
+$("game").addEventListener("input", () => {
+  gameId = null;
+  clearTimeout(searchTimer);
+  const q = $("game").value.trim();
+  if (!q) { renderSuggest([]); return; }
+  searchTimer = setTimeout(async () => {
+    const seq = ++searchSeq;
+    try {
+      const list = await api("GET", `/api/categories?q=${encodeURIComponent(q)}`);
+      if (seq === searchSeq) renderSuggest(list);
+    } catch (e) { status(e.message, "err"); }
+  }, 250);
+});
+
+$("game").addEventListener("keydown", (ev) => {
+  const items = $("suggest")._items || [];
+  const lis = $("suggest").children;
+  if (!items.length) { if (ev.key === "Enter") save(); return; }
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    ev.preventDefault();
+    active = (active + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    [...lis].forEach((li, i) => li.classList.toggle("on", i === active));
+  } else if (ev.key === "Enter") {
+    ev.preventDefault();
+    pick(items[Math.max(active, 0)]);
+  } else if (ev.key === "Escape") {
+    renderSuggest([]);
+  }
+});
+$("game").addEventListener("blur", () => setTimeout(() => renderSuggest([]), 150));
+$("title").addEventListener("keydown", (ev) => { if (ev.key === "Enter") save(); });
+
+async function save() {
+  const title = $("title").value.trim();
+  const typed = $("game").value.trim();
+  if (typed && !gameId) {
+    // Jeu tape sans choisir dans la liste : on prend le premier resultat de la recherche.
+    try {
+      const list = await api("GET", `/api/categories?q=${encodeURIComponent(typed)}`);
+      if (!list.length) { status(`Jeu introuvable : ${typed}`, "err"); return; }
+      pick(list[0]);
+    } catch (e) { status(e.message, "err"); return; }
+  }
+  const body = {};
+  if (title && title !== original.title) body.title = title;
+  if (gameId && gameId !== original.game_id) body.game_id = gameId;
+  if (!Object.keys(body).length) { status("Rien n'a changé."); return; }
+  $("save").disabled = true;
+  status("Envoi à Twitch…");
+  try {
+    const ch = await api("POST", "/api/channel", body);
+    showCurrent(ch);
+    status("Titre et jeu mis à jour sur Twitch ✔", "ok");
+  } catch (e) { status(e.message, "err"); }
+  finally { $("save").disabled = false; }
+}
+
+$("save").onclick = save;
+$("reload").onclick = load;
+if (!token) status("Adresse sans jeton : relance ./strim, qui configure ce panneau.", "err");
+else load();
+</script>
+</body>
+</html>

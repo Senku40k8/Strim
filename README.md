@@ -2,10 +2,12 @@
 
 Configure OBS pour streamer sur Twitch en une commande :
 - les scènes, la capture du jeu, le chat, les alertes et la webcam ;
-- le compteur de morts pour les souls-like ;
+- le compteur de morts pour les souls-like, qui compte tout seul en repérant l'écran « YOU DIED » ;
 - les filtres du micro et les clips ;
-- la catégorie et le titre Twitch ;
-- le son coupé pendant les écrans Starting soon, Pause et Fin.
+- la catégorie et le titre Twitch, modifiables à tout moment depuis le panneau « Stream » d'OBS ;
+- la musique choisie par les viewers (styles libres de droits) ;
+- les clips Twitch avec F8 (en même temps que Medal) ;
+- deux écrans seulement, Starting soon et Jeu, avec le son coupé pendant le Starting soon.
 
 ```
 ./strim                            # garde le jeu déjà sélectionné, sans webcam
@@ -33,8 +35,8 @@ rien dupliquer. Hors stream, il termine sur la scène Starting soon.
    Starting soon (glisse le fichier dans le terminal, ou Entrée pour l'écran par défaut). Ces réponses
    sont gardées dans `config.json`.
 5. Facultatif :
-   - `./strim --twitch` connecte ton compte Twitch, pour changer automatiquement la catégorie et le
-     titre du stream.
+   - `./strim --twitch` connecte ton compte Twitch : catégorie et titre automatiques, panneau
+     Stream, follows dans les alertes et clips F8.
 6. Redémarre OBS une fois, pour activer le replay buffer (les clips).
 
 Sous PowerShell ou cmd, `./strim` lance `strim.cmd`. Sous Git Bash, il lance le script `strim`.
@@ -42,16 +44,21 @@ Sous PowerShell ou cmd, `./strim` lance `strim.cmd`. Sous Git Bash, il lance le 
 ## Raccourcis clavier
 
 Ils sont fournis par `obs/strim.lua` et se modifient dans OBS → Paramètres → Raccourcis clavier.
+Les changements de scène et le démarrage du stream passent par la source « Compte à rebours »
+(une page locale avec le contrôle d'OBS) : le script Lua ne pilote jamais OBS directement, ce qui
+évite le blocage d'OBS observé avec les anciennes versions.
 
 | Touche | Action |
 |---|---|
-| **F9** | Scène Starting soon |
-| **F10** | Scène Jeu |
-| F7 / F8 | Scène Pause / Fin |
+| **F10** | Transition Jeu ↔ Starting soon (sert aussi d'écran de pause) |
+| **Shift+F10** | Démarre le stream ; pour le couper, deux fois en 3 s |
 | F6 | Clip : sauvegarde les 30 dernières secondes dans le dossier Vidéos |
-| F11 | +1 mort |
-| Shift+F11 | −1 mort |
-| Ctrl+F11 deux fois en 3 s | Remise à zéro du compteur |
+| F8 | Clip Twitch (en live). La touche reste utilisable par Medal : un seul appui fait les deux clips. |
+| F11 | Musique dans ton casque : coupée / remise. Elle continue sur le stream. |
+
+Les morts sont comptées automatiquement. Les actions « +1 mort », « −1 mort » et « morts à zéro »
+(deux appuis en 3 s) existent toujours, sans touche par défaut : attribue-leur une touche dans les
+Raccourcis clavier si tu veux corriger à la main.
 
 ## Scènes
 
@@ -59,15 +66,12 @@ Ils sont fournis par `obs/strim.lua` et se modifient dans OBS → Paramètres �
 |---|---|---|
 | **Starting soon** (`SSStwitch` ici) | Ton image en plein écran (bandes noires rognées automatiquement), plus le compte à rebours. | coupé |
 | **Jeu** (« Scène » d'origine, renommée) | Capture du jeu, plus une colonne à droite avec le compteur de morts, la webcam et le chat. | normal |
-| **Pause** | Écran « Be right back » et grand chat. | coupé |
-| **Fin** | Écran « Thanks for watching » et grand chat. | coupé |
 
-Dans les scènes « coupé », le script coupe l'audio du bureau et les micros. En sortant de la scène,
-il ne réactive que ce qu'il a lui-même coupé : un micro que tu avais coupé toi-même le reste.
+Sur le Starting soon, le script coupe l'audio du bureau et les micros. En revenant sur Jeu, il ne
+réactive que ce qu'il a lui-même coupé : un micro que tu avais coupé toi-même le reste.
 
-
-Les textes des écrans Pause et Fin se changent dans `config.json` → `screens`. Tu peux aussi les
-remplacer par une image ou une vidéo : `--image-pause FICHIER` / `--image-fin FICHIER`.
+Les anciennes scènes Pause et Fin sont supprimées par `./strim`, sauf si tu y as ajouté tes propres
+sources.
 
 Les sources sont verrouillées pour éviter de les déplacer par accident. Leur placement se règle
 dans `games.json` (voir ci-dessous) ; relance ensuite `./strim`.
@@ -79,11 +83,83 @@ Chaque jeu indique :
 - s'il affiche le compteur de morts (`deaths`) ;
 - éventuellement la zone verticale de la colonne de droite (`overlay.top` / `overlay.bottom`, en px
   sur une base de 1080), pour ne pas cacher l'interface du jeu ;
-- éventuellement le nom de sa catégorie Twitch (`twitch_category`).
+- éventuellement le nom de sa catégorie Twitch (`twitch_category`) ;
+- éventuellement `"death_screen": "you_died"` pour compter les morts automatiquement (voir ci-dessous).
 
 Un jeu absent du catalogue est cherché parmi les fenêtres ouvertes (lance-le avant `./strim`) et
 ajouté automatiquement au catalogue. Le mot `morts` force l'affichage du compteur :
 `./strim hades morts`.
+
+## Morts automatiques
+
+Pour Elden Ring et les Dark Souls, le service de fond (voir ci-dessous) lance `death_watch.py`. Deux fois par
+seconde, il regarde une petite image de la capture du jeu. Quand le grand « YOU DIED » rouge
+apparaît au centre, il ajoute +1 mort.
+
+- Rien n'est lu dans la mémoire du jeu : aucun risque avec l'anti-triche.
+- Il faut voir l'écran sur deux images de suite, puis plus rien n'est compté pendant 20 s. Une mort
+  ne compte donc qu'une fois. En cas d'erreur, l'action « Strim : -1 mort » la retire (à
+  attribuer à une touche dans les Raccourcis clavier).
+- Les morts sont comptées sur les deux scènes, mais le compteur ne s'affiche que sur la scène Jeu.
+- `./strim --morts-auto non` la désactive, `--morts-auto oui` la réactive (réglage gardé).
+- Chaque mort détectée est enregistrée dans `data/service.log`, avec sa capture dans
+  `data/deaths_detected/` (les 30 dernières), pour vérifier qu'il n'y a pas de faux positifs.
+- Réglage fin : `python death_watch.py --debug` affiche les mesures en direct, sans compter ;
+  `python death_watch.py capture.png` teste une capture d'écran.
+
+## Musique choisie par le chat
+
+La source « Musique » joue de la musique **libre de droits pour Twitch** : les playlists officielles
+de NoCopyrightSounds (NCS), sans risque de son coupé sur les VOD ni d'avertissement DMCA. Les viewers
+choisissent le style ; tout le monde a accès à toutes les commandes.
+
+| Commande | Effet |
+|---|---|
+| `!musique` | Affiche les styles et les commandes. |
+| `!style rock` (ou `!musique rock`) | Passe tout de suite au style choisi. |
+| `!ajoute rap` | Ajoute un morceau de ce style à la file d'attente ; l'overlay annonce « Pseudo a ajouté un morceau Rap à la file d'attente (n° 2) ». |
+| `!file` | Montre la file d'attente. |
+| `!skip` | Morceau suivant. |
+| `!pause` / `!play` | Pause et reprise. |
+| `!vol 50`, `!vol+`, `!vol-` | Volume de 0 à 100 (par pas de 10). |
+| `!son` | Titre en cours. |
+
+Styles : chill, electro, rock, rap, trap, phonk, house, dubstep, dnb, pop, hype, ambient (plus des
+synonymes : lofi, edm, hiphop, epic…). Le « rock » de NCS est surtout du rock électro ou alternatif,
+et le « rap » du pluggnb.
+
+- Le bandeau (titre, style, volume) est en bas de la colonne de droite sur Jeu, et en bas à gauche
+  sur le Starting soon. La musique continue en changeant de scène, et elle n'est **pas** coupée
+  sur le Starting soon : seuls le micro et le son du bureau le sont.
+- Le volume des viewers (0 à 100) est plafonné par le curseur « Musique » du mixeur d'OBS
+  (−14 dB au départ) : à 100, la musique ne couvre pas le jeu.
+- Styles et playlists se changent dans `overlays/music.json`. N'y mets que de la musique autorisée
+  sur Twitch. NCS demande de créditer les artistes : le bandeau affiche le titre et « Musique : NCS ».
+- `./strim --musique non` coupe la musique, `--musique oui` la remet.
+- Tester sans le chat : `./strim --test-musique "!style rock"`.
+
+## Panneau « Stream » (titre et jeu)
+
+`./strim` ajoute à OBS un panneau **Stream** (menu Docks) : il affiche le titre et le jeu actuels
+de ta chaîne, et permet de les changer, avec une recherche des jeux Twitch. Le titre saisi est
+gardé pour ce jeu : le `./strim` suivant ne remet pas l'ancien.
+
+- OBS réécrit sa configuration en quittant : le panneau est donc ajouté quand `./strim` lance OBS
+  lui-même. Si OBS était déjà ouvert, `./strim` affiche l'adresse à coller dans Docks > Docks de
+  navigateur personnalisés.
+- Il utilise ta connexion `./strim --twitch`, pas celle d'OBS (Paramètres > Stream).
+- Si Twitch refuse le compte connecté dans OBS (fenêtre « Échec du chargement des informations
+  de la chaîne pour Twitch … 401 » au démarrage), `./strim` le déconnecte avant de lancer OBS, en
+  gardant la clé de stream. Le panneau Stream remplace ce qu'il apportait. Une copie de l'ancienne
+  config est gardée dans `basic.ini.bak-strim`, dans le dossier du profil OBS.
+- Il est protégé par un jeton secret (dans `config.json`) : une page web quelconque ne peut pas
+  changer ta chaîne.
+
+## Clips Twitch (F8)
+
+F8 crée un clip Twitch des dernières secondes du live, et Medal fait le sien avec la même touche.
+Le lien du clip est noté dans `data/clips.txt`. Hors live, rien n'est fait. Il faut l'autorisation
+`clips:edit` : relance `./strim --twitch` une fois.
 
 ## Alertes
 
@@ -146,17 +222,29 @@ Options à ajouter à l'URL de la source « Chat Twitch » :
 | `&hidecommands=0` | Affiche aussi les commandes `!…`, masquées par défaut. |
 | `&size=20` | Taille du texte, en pixels. |
 
+## Service de fond
+
+`./strim` lance `service.py` en arrière-plan, sans fenêtre. Il sert les pages de la musique et du
+panneau Stream sur `http://localhost:17385` (YouTube refuse de jouer depuis un fichier local), compte
+les morts et crée les clips F8. Il s'arrête tout seul quand OBS se ferme : lance toujours `./strim`
+avant de streamer. Journal : `data/service.log`.
+
 ## Fichiers
 
 | Fichier | Rôle |
 |---|---|
 | `strim.py` | Script principal (pilote OBS via obs-websocket). |
 | `twitch_api.py` | Catégorie et titre Twitch (API Helix). |
+| `service.py` | Service de fond : pages web locales, morts automatiques, clips F8, panneau Stream. |
+| `death_watch.py` | Morts automatiques : repère l'écran YOU DIED dans la capture du jeu. |
 | `strim.cmd`, `strim` | Lanceurs pour Windows et pour Git Bash. |
-| `obs/strim.lua` | Script à charger dans OBS : raccourcis, compteur, compte à rebours, coupure du son. |
+| `obs/strim.lua` | Script à charger dans OBS : raccourcis, compteur de morts, coupure du son. |
+| `overlays/countdown.html` | Compte à rebours du Starting soon, et relais des raccourcis F10 / Shift+F10. |
 | `overlays/alerts.html` | Alertes vidéo (subs, gifts, bits, raids, follows). |
-| `overlays/chat.html`, `overlays/screen.html` | Overlay du chat et écrans par défaut. |
+| `overlays/music.html`, `overlays/music.json` | Lecteur de musique piloté par le chat, et ses styles. |
+| `overlays/stream.html` | Panneau Stream d'OBS : titre et jeu Twitch. |
+| `overlays/chat.html`, `overlays/screen.html` | Overlay du chat et Starting soon par défaut. |
 | `assets/` | Image du Starting soon et vidéos des alertes. |
 | `games.json` | Catalogue des jeux. |
-| `config.json` | Réglages locaux (chaîne, images, titres, jetons Twitch). Non versionné. |
-| `data/` | Compteurs de morts et état partagé avec le script OBS. Non versionné. |
+| `config.json` | Réglages locaux (chaîne, image, titres, jetons Twitch, jeton du panneau). Non versionné. |
+| `data/` | Compteurs de morts, état partagé avec le script OBS, journal du service, liens des clips. Non versionné. |

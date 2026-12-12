@@ -1,11 +1,12 @@
 {
-  "_aide": "Catalogue des jeux pour ./strim <jeu>. exe = executable capture. deaths = afficher le compteur de morts. overlay.top / overlay.bottom = zone verticale (en px sur 1080) de la colonne de droite (compteur, webcam, chat), pour ne pas masquer l'interface du jeu. twitch_category = nom de la categorie Twitch si different de name.",
+  "_aide": "Catalogue des jeux pour ./strim <jeu>. exe = executable capture. deaths = afficher le compteur de morts. overlay.top / overlay.bottom = zone verticale (en px sur 1080) de la colonne de droite (compteur, webcam, chat), pour ne pas masquer l'interface du jeu. twitch_category = nom de la categorie Twitch si different de name. death_screen = you_died pour compter les morts automatiquement (ecran YOU DIED).",
   "eldenring": {
     "name": "Elden Ring",
     "exe": "eldenring.exe",
     "window_class": "ELDEN RING™",
     "title": "ELDEN RING™",
     "deaths": true,
+    "death_screen": "you_died",
     "aliases": ["er", "elden"]
   },
   "nightreign": {
@@ -20,18 +21,21 @@
     "window_class": "FDPclass",
     "title": "DARK SOULS III",
     "deaths": true,
+    "death_screen": "you_died",
     "aliases": ["ds3", "darksoulsiii"]
   },
   "darksouls2": {
     "name": "Dark Souls II: Scholar of the First Sin",
     "exe": "DarkSoulsII.exe",
     "deaths": true,
+    "death_screen": "you_died",
     "aliases": ["ds2", "darksoulsii", "sotfs"]
   },
   "darksouls": {
     "name": "Dark Souls Remastered",
     "exe": "DarkSoulsRemastered.exe",
     "deaths": true,
+    "death_screen": "you_died",
     "aliases": ["ds1", "dsr", "darksoulsremastered", "darksouls1"]
   },
   "sekiro": {

@@ -26,6 +26,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
+import service
 import twitch_api
 
 ROOT = Path(__file__).resolve().parent
@@ -39,33 +40,38 @@ LUA_SCRIPT = ROOT / "obs" / "strim.lua"
 CHAT_HTML = ROOT / "overlays" / "chat.html"
 SCREEN_HTML = ROOT / "overlays" / "screen.html"
 ALERTS_HTML = ROOT / "overlays" / "alerts.html"
+COUNTDOWN_HTML = ROOT / "overlays" / "countdown.html"
 OBS_WS_CONFIG = Path(os.environ.get("APPDATA", "")) / "obs-studio" / "plugin_config" / "obs-websocket" / "config.json"
+OBS_USER_INI = Path(os.environ.get("APPDATA", "")) / "obs-studio" / "user.ini"  # docks du navigateur
+STREAM_DOCK_TITLE = "Stream"
 
 # Noms des sources creees dans OBS (ceux du compteur et du compte a rebours sont aussi dans strim.lua).
 SRC_GAME = "Capture du jeu"
 SRC_WEBCAM = "Webcam"
 SRC_CHAT = "Chat Twitch"
-SRC_CHAT_SCREENS = "Chat Twitch (écrans)"
 SRC_DEATHS = "Compteur de morts"
 SRC_COUNTDOWN = "Compte à rebours"
 SRC_ALERTS = "Alertes"
-SCREEN_SOURCES = {"starting": "Fond Starting soon", "pause": "Fond Pause", "end": "Fond Fin"}
+SRC_STARTING_BG = "Fond Starting soon"
+SRC_MUSIC = "Musique"
+# Anciennes scenes Pause/Fin (versions precedentes) : supprimees si elles ne contiennent que nos sources.
+LEGACY_SCENES = ("Pause", "Fin")
+LEGACY_SOURCES = {"Fond Pause", "Fond Fin", "Chat Twitch (écrans)", "Alertes"}
 
 DEFAULT_CONFIG = {
     "channel": None,
     "starting_soon": None,  # None = jamais demande, "" = ecran par defaut (overlays/screen.html)
-    "pause_image": "",
-    "end_image": "",
-    "scenes": {"starting": "Starting soon", "game": "Jeu", "pause": "Pause", "end": "Fin"},
+    "scenes": {"starting": "Starting soon", "game": "Jeu"},
     "screens": {
         "starting": {"title": "STARTING SOON", "subtitle": "The stream is about to begin"},
-        "pause": {"title": "BE RIGHT BACK", "subtitle": "Grab a snack, I'll be right back"},
-        "end": {"title": "THANKS FOR WATCHING", "subtitle": "See you next stream!"},
     },
     "titles": {},
     "twitch": {"client_id": None, "access_token": None, "refresh_token": None},
     "last_game": None,
     "webcam_device": None,
+    "auto_deaths": True,  # detection de l'ecran YOU DIED (death_watch.py)
+    "music": True,  # musique choisie par le chat (overlays/music.html)
+    "dock_token": None,  # jeton secret du panneau « Stream » (titre/jeu Twitch)
 }
 # Noms de la scene creee par defaut par OBS selon la langue : renommee en scene de jeu.
 OBS_DEFAULT_SCENE_NAMES = ("Scène", "Scene", "Szene", "Escena", "Cena", "Scena")
@@ -92,13 +98,19 @@ MIC_FILTERS = [
 
 # Son du bureau (jeu) : limiteur contre les pics (explosions...) ; niveaux du mixeur par defaut.
 DESKTOP_FILTERS = [("Strim - Limiteur", "limiter_filter", {"threshold": -6.0, "release_time": 60})]
-MIXER_DB = {"desktop": -8.0, "mic": 0.0}
+MIXER_DB = {"desktop": -8.0, "mic": 0.0, "music": -14.0}
+# Anciens volumes par defaut : un curseur reste a l'une de ces valeurs = jamais touche, il suit le nouveau.
+OLD_MIXER_DB = {"music": (-10.0,)}
 
 # Constantes OBS
 ALIGN_TOP_LEFT = 5  # OBS_ALIGN_LEFT | OBS_ALIGN_TOP
 ALIGN_TOP_RIGHT = 6  # OBS_ALIGN_RIGHT | OBS_ALIGN_TOP
 ALIGN_TOP_CENTER = 4  # OBS_ALIGN_TOP
+MUSIC_BOX_H = 230  # hauteur de la source Musique (annonces + bandeau), base 1080
+MUSIC_CARD_H = 80  # hauteur du bandeau seul
 WINDOW_PRIORITY_EXE = 2
+# Page de controle : changer de scene et lancer/couper le stream (window.obsstudio, niveau "tout").
+WEBPAGE_CONTROL_ALL = 5
 
 
 class StrimError(Exception):
@@ -142,7 +154,14 @@ def deep_merge(default: dict, override: dict) -> dict:
 
 
 def load_config() -> dict:
-    return deep_merge(DEFAULT_CONFIG, load_json(CONFIG_FILE, {}))
+    cfg = deep_merge(DEFAULT_CONFIG, load_json(CONFIG_FILE, {}))
+    # Reglages des anciennes scenes Pause/Fin, retirees.
+    for key in ("pause_image", "end_image", "alerts_source"):
+        cfg.pop(key, None)
+    for key in ("pause", "end"):
+        cfg["scenes"].pop(key, None)
+        cfg["screens"].pop(key, None)
+    return cfg
 
 
 def ask(question: str) -> str:
@@ -195,12 +214,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--test-alerte", nargs="?", const="all", metavar="TYPE",
                    choices=["follow", "sub", "gift", "gifts", "cheer", "raid", "tip", "all"],
                    help="joue une alerte de test : follow, sub, gift, gifts, cheer, raid, tip ou all (défaut)")
-    p.add_argument("--image-pause", metavar="FICHIER", help="image ou vidéo de la scène Pause")
-    p.add_argument("--image-fin", metavar="FICHIER", help="image ou vidéo de la scène Fin")
     p.add_argument("--resolution", choices=sorted(RESOLUTIONS), help="résolution envoyée à Twitch")
     p.add_argument("--chaine", metavar="NOM", help="change la chaîne Twitch utilisée pour le chat")
     p.add_argument("--camera", metavar="NOM", help="choisit la webcam (partie du nom du périphérique)")
     p.add_argument("--jeux", action="store_true", help="liste les jeux connus et quitte")
+    p.add_argument("--morts-auto", choices=["oui", "non"],
+                   help="compte les morts tout seul en repérant l'écran YOU DIED (défaut : oui)")
+    p.add_argument("--musique", choices=["oui", "non"],
+                   help="musique choisie par le chat (!musique) ; défaut : oui")
+    p.add_argument("--test-musique", metavar="COMMANDE",
+                   help="envoie une commande au lecteur comme un viewer, ex. \"!style rock\"")
     p.add_argument("--pas-de-scene", action="store_true", help="ne bascule pas sur le Starting soon à la fin")
     args = p.parse_args(argv)
 
@@ -298,6 +321,101 @@ def enable_websocket_config() -> None:
     info("Serveur WebSocket d'OBS activé")
 
 
+def stream_dock_url(cfg: dict) -> str:
+    return service.url(f"stream.html#token={cfg['dock_token']}")
+
+
+def stream_dock_installed(cfg: dict) -> bool:
+    docks = read_obs_docks()
+    return any(d.get("title") == STREAM_DOCK_TITLE and d.get("url") == stream_dock_url(cfg) for d in docks or [])
+
+
+def read_obs_docks() -> list | None:
+    try:
+        text = OBS_USER_INI.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    match = re.search(r"^ExtraBrowserDocks=(.*)$", text, re.MULTILINE)
+    try:
+        return json.loads(match.group(1)) if match else []
+    except ValueError:
+        return None
+
+
+def install_stream_dock(cfg: dict) -> bool:
+    """Ajoute le panneau « Stream » (titre et jeu Twitch) aux docks d'OBS. OBS doit etre ferme :
+    il reecrit user.ini en quittant. Renvoie True si le fichier a ete modifie."""
+    docks = read_obs_docks()
+    if docks is None or stream_dock_installed(cfg):
+        return False
+    old = next((d for d in docks if d.get("title") == STREAM_DOCK_TITLE), None)
+    docks = [d for d in docks if d is not old]
+    docks.append({"title": STREAM_DOCK_TITLE, "url": stream_dock_url(cfg),
+                  "uuid": (old or {}).get("uuid") or str(uuid.uuid4())})
+    line = "ExtraBrowserDocks=" + json.dumps(docks, ensure_ascii=False, separators=(",", ":"))
+    text = OBS_USER_INI.read_text(encoding="utf-8-sig")
+    if re.search(r"^ExtraBrowserDocks=", text, re.MULTILINE):
+        text = re.sub(r"^ExtraBrowserDocks=.*$", lambda m: line, text, count=1, flags=re.MULTILINE)
+    elif "[BasicWindow]" in text:
+        text = text.replace("[BasicWindow]", "[BasicWindow]\n" + line, 1)
+    else:
+        text += f"\n[BasicWindow]\n{line}\n"
+    OBS_USER_INI.write_text(text, encoding="utf-8-sig")
+    return True
+
+
+def obs_profile_dir() -> Path | None:
+    try:
+        text = OBS_USER_INI.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    match = re.search(r"^ProfileDir=(.+)$", text, re.MULTILINE)
+    path = OBS_USER_INI.parent / "basic" / "profiles" / (match.group(1).strip() if match else "")
+    return path if match and (path / "basic.ini").is_file() else None
+
+
+def obs_twitch_token_rejected(basic_ini: Path) -> bool:
+    """True si OBS a un compte Twitch connecte (Parametres > Stream) dont Twitch refuse le jeton :
+    c'est ce qui affiche « Echec du chargement des informations de la chaine ... 401 » au demarrage."""
+    text = basic_ini.read_text(encoding="utf-8-sig")
+    if not re.search(r"^\[Auth\]\s*^Type=Twitch", text, re.MULTILINE):
+        return False
+    match = re.search(r"^\[Twitch\]$(.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
+    token = re.search(r"^Token=(.+)$", match.group(1), re.MULTILINE) if match else None
+    if not token:
+        return True
+    status, _ = twitch_api._request("GET", f"{twitch_api.AUTH}/validate",
+                                    headers={"Authorization": f"OAuth {token.group(1).strip()}"})
+    return status == 401
+
+
+def fix_obs_twitch_account() -> None:
+    """Deconnecte le compte Twitch d'OBS quand Twitch refuse son jeton (OBS ferme uniquement : il
+    reecrit basic.ini en quittant). La cle de stream est gardee ; titre, jeu et chat passent par strim."""
+    profile = obs_profile_dir()
+    if profile is None:
+        return
+    basic_ini = profile / "basic.ini"
+    try:
+        if not obs_twitch_token_rejected(basic_ini):
+            return
+    except twitch_api.TwitchError:
+        return  # Twitch injoignable : on ne touche a rien
+    service_json = load_json(profile / "service.json", {})
+    if not (service_json.get("settings") or {}).get("key"):
+        warn("Le compte Twitch d'OBS est déconnecté (erreur 401) et aucune clé de stream n'est enregistrée : "
+             "OBS > Paramètres > Stream > Déconnecter le compte, puis Connecter le compte.")
+        return
+    text = basic_ini.read_text(encoding="utf-8-sig")
+    backup = basic_ini.with_name("basic.ini.bak-strim")
+    if not backup.exists():
+        backup.write_text(text, encoding="utf-8-sig")
+    text = re.sub(r"^\[(Auth|Twitch)\]$.*?(?=^\[|\Z)", "", text, flags=re.MULTILINE | re.DOTALL)
+    basic_ini.write_text(text, encoding="utf-8-sig")
+    info("Compte Twitch d'OBS déconnecté (jeton refusé, erreur 401 au démarrage) ; clé de stream gardée. "
+         "Titre et jeu : panneau Stream de strim")
+
+
 def launch_obs() -> None:
     exe = find_obs_exe()
     if exe is None:
@@ -375,7 +493,16 @@ class Obs:
             if not replace_other_kind:
                 raise StrimError(f"La source {name!r} existe déjà mais n'est pas du bon type "
                                  f"({existing} au lieu de {unversioned(kind)}). Renomme-la ou supprime-la.")
-            self.call("RemoveInput", inputName=name)
+            # RemoveInput seul ne suffit pas toujours : on retire d'abord la source de chaque scene.
+            for other in self.scene_names():
+                found = self.try_call("GetSceneItemId", sceneName=other, sourceName=name)
+                if found:
+                    self.call("RemoveSceneItem", sceneName=other, sceneItemId=found["sceneItemId"])
+            self.try_call("RemoveInput", inputName=name)
+            # La suppression est asynchrone : on attend que le nom soit libere avant de recreer la source.
+            deadline = time.monotonic() + 5
+            while name in self.inputs() and time.monotonic() < deadline:
+                time.sleep(0.1)
             existing = None
         if existing:
             if settings:
@@ -461,8 +588,10 @@ def text_style(size: int, align: str) -> dict:
 
 # --------------------------------------------------------------------------- scenes
 
-def ensure_scenes(obs: Obs, cfg: dict) -> None:
+def ensure_scenes(obs: Obs, cfg: dict) -> bool:
+    """Cree les scenes manquantes ; renvoie True si au moins une a ete creee ou renommee."""
     names = obs.scene_names()
+    before = set(names)
     scenes = cfg["scenes"]
     if scenes["game"] not in names:
         default = next((n for n in OBS_DEFAULT_SCENE_NAMES if n in names), None)
@@ -472,15 +601,22 @@ def ensure_scenes(obs: Obs, cfg: dict) -> None:
         else:
             obs.call("CreateScene", sceneName=scenes["game"])
             info(f"Scène {scenes['game']!r} créée")
-    for key in ("starting", "pause", "end"):
-        if scenes[key] not in names:
-            obs.call("CreateScene", sceneName=scenes[key])
-            info(f"Scène {scenes[key]!r} créée")
+    if scenes["starting"] not in names:
+        obs.call("CreateScene", sceneName=scenes["starting"])
+        info(f"Scène {scenes['starting']!r} créée")
+    # Scenes Pause/Fin des versions precedentes : supprimees si elles ne contiennent que nos sources.
+    for legacy in LEGACY_SCENES:
+        if legacy in names and legacy not in scenes.values():
+            items = {i["sourceName"] for i in obs.call("GetSceneItemList", sceneName=legacy)["sceneItems"]}
+            if items <= LEGACY_SOURCES:
+                obs.call("RemoveScene", sceneName=legacy)
+                info(f"Scène {legacy!r} supprimée")
+    return set(obs.scene_names()) != before
 
 
-def setup_screen(obs: Obs, cfg: dict, key: str, media: str, kinds: list[str], W: int, H: int, pad: int) -> None:
-    """Fond d'une scene d'ecran : image/video fournie, sinon overlays/screen.html."""
-    scene, name = cfg["scenes"][key], SCREEN_SOURCES[key]
+def setup_starting_background(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int) -> None:
+    """Fond du Starting soon : image/video fournie, sinon overlays/screen.html."""
+    scene, name, media = cfg["scenes"]["starting"], SRC_STARTING_BG, cfg["starting_soon"]
     crop = (0, 0, 0, 0)
     if media and Path(media).suffix.lower() in VIDEO_EXT:
         kind = resolve_kind(kinds, "ffmpeg_source")
@@ -493,9 +629,9 @@ def setup_screen(obs: Obs, cfg: dict, key: str, media: str, kinds: list[str], W:
         label = Path(media).name
     else:
         kind = resolve_kind(kinds, "browser_source")
-        texts = cfg["screens"][key]
+        texts = cfg["screens"]["starting"]
         query = urllib.parse.urlencode({"title": texts.get("title", ""), "subtitle": texts.get("subtitle", ""),
-                                        "channel": cfg["channel"], "pad": pad})
+                                        "channel": cfg["channel"]})
         settings = {"is_local_file": False, "url": f"{SCREEN_HTML.as_uri()}?{query}", "width": W, "height": H,
                     "css": "", "reroute_audio": True, "shutdown": True}
         label = "écran par défaut"
@@ -506,29 +642,21 @@ def setup_screen(obs: Obs, cfg: dict, key: str, media: str, kinds: list[str], W:
     info(f"Scène {scene!r} : {label}{extra}")
 
 
-def setup_screens(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int) -> None:
+def setup_screens(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, countdown: int | None) -> None:
     s = W / 1920
-    chat_w, chat_h, margin = round(520 * s), round(760 * s), round(40 * s)
-    setup_screen(obs, cfg, "starting", cfg["starting_soon"], kinds, W, H, pad=0)
-    setup_screen(obs, cfg, "pause", cfg["pause_image"], kinds, W, H, pad=chat_w + 2 * margin)
-    setup_screen(obs, cfg, "end", cfg["end_image"], kinds, W, H, pad=chat_w + 2 * margin)
+    setup_starting_background(obs, cfg, kinds, W, H)
 
-    # Chat plus grand sur les ecrans Pause et Fin, pour discuter pendant la pause.
-    url = f"{CHAT_HTML.as_uri()}?channel={cfg['channel']}&fade=0&size={round(24 * s)}"
-    browser = resolve_kind(kinds, "browser_source")
-    for key in ("pause", "end"):
-        item = obs.ensure_input(cfg["scenes"][key], SRC_CHAT_SCREENS, browser, {
-            "is_local_file": False, "url": url, "width": chat_w, "height": chat_h, "css": "",
-            "reroute_audio": True, "shutdown": False})
-        obs.place(cfg["scenes"][key], item, W - margin - chat_w, (H - chat_h) / 2)
-
-    # Compte a rebours (texte pilote par strim.lua), en haut au centre du Starting soon.
+    # Page de controle (overlays/countdown.html) : compte a rebours, et execution des raccourcis F10
+    # (changer de scene) et Shift+F10 (stream) envoyes par strim.lua. Passer par la page evite tout
+    # appel bloquant depuis un raccourci, qui pourrait figer OBS.
     scene = cfg["scenes"]["starting"]
-    is_new = SRC_COUNTDOWN not in obs.inputs()
-    style = text_style(round(64 * s), "center")
-    item = obs.ensure_input(scene, SRC_COUNTDOWN, resolve_kind(kinds, "text_gdiplus"),
-                            {**style, "text": ""} if is_new else style)
-    obs.place(scene, item, W / 2, round(50 * s), alignment=ALIGN_TOP_CENTER)
+    query = urllib.parse.urlencode({"end": int(time.time()) + countdown if countdown else 0, "from": scene,
+                                    "to": cfg["scenes"]["game"], "size": round(64 * s)})
+    item = obs.ensure_input(scene, SRC_COUNTDOWN, resolve_kind(kinds, "browser_source"), {
+        "is_local_file": False, "url": f"{COUNTDOWN_HTML.as_uri()}?{query}", "width": W, "height": round(200 * s),
+        "css": "", "shutdown": False, "restart_when_active": False,
+        "webpage_control_level": WEBPAGE_CONTROL_ALL}, replace_other_kind=True)
+    obs.place(scene, item, 0, 0)
 
 
 def resolve_game(obs: Obs, games: dict, wanted: str | None, cfg: dict):
@@ -568,8 +696,8 @@ def resolve_game(obs: Obs, games: dict, wanted: str | None, cfg: dict):
     return key, game, settings
 
 
-def layout(W: int, game: dict | None, deaths: bool, webcam: bool) -> dict:
-    """Colonne de droite : compteur de morts, webcam, puis chat (tailles relatives a 1920x1080)."""
+def layout(W: int, game: dict | None, deaths: bool, webcam: bool, music: bool = False) -> dict:
+    """Colonne de droite : compteur de morts, webcam, chat, puis musique (tailles relatives a 1920x1080)."""
     s = W / 1920
     zone = {**DEFAULT_OVERLAY, **((game or {}).get("overlay") or {})}
     margin, col_w = round(30 * s), round(380 * s)
@@ -583,6 +711,11 @@ def layout(W: int, game: dict | None, deaths: bool, webcam: bool) -> dict:
         cam_h = round(col_w * 9 / 16)
         boxes["webcam"] = (x, y, col_w, cam_h)
         y += cam_h + round(20 * s)
+    if music:
+        # Bandeau du titre en bas ; la zone au-dessus (transparente) sert aux annonces (!ajoute...).
+        music_h = round(MUSIC_BOX_H * s)
+        boxes["music"] = (x, bottom - music_h, col_w, music_h)
+        bottom -= round(MUSIC_CARD_H * s) + round(12 * s)
     boxes["chat"] = (x, y, col_w, max(bottom - y, round(260 * s)))
     return boxes
 
@@ -607,7 +740,7 @@ def setup_game_scene(obs: Obs, cfg: dict, args, kinds: list[str], W: int, H: int
     obs.call("SetSceneItemIndex", sceneName=scene, sceneItemId=item, sceneItemIndex=0)
 
     deaths = args.force_deaths or bool(game and game.get("deaths"))
-    boxes = layout(W, game, deaths, args.webcam)
+    boxes = layout(W, game, deaths, args.webcam, cfg.get("music", True))
     s = W / 1920
 
     # Chat Twitch (page locale, fond transparent).
@@ -635,7 +768,45 @@ def setup_game_scene(obs: Obs, cfg: dict, args, kinds: list[str], W: int, H: int
         setup_webcam(obs, cfg, scene, kinds, boxes["webcam"], args.camera)
     else:
         obs.hide(scene, SRC_WEBCAM)
-    return key, game
+    return key, game, boxes
+
+
+def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refresh: bool) -> None:
+    """Lecteur de musique choisi par le chat, partage par les deux scenes (pas de coupure en changeant)."""
+    s = W / 1920
+    enabled = cfg.get("music", True)
+    if not enabled and SRC_MUSIC not in obs.inputs():
+        return
+    x, y, w, h = box if box else (W - round(410 * s), H - round(MUSIC_BOX_H * s) - round(30 * s),
+                                  round(380 * s), round(MUSIC_BOX_H * s))
+    query = urllib.parse.urlencode({"channel": cfg["channel"], "size": round(20 * s)})
+    settings = {"is_local_file": False, "url": service.url(f"music.html?{query}"), "width": w, "height": h,
+                "css": "", "reroute_audio": True, "restart_when_active": False,
+                "shutdown": not enabled}  # masquee, une source navigateur continuerait sinon de jouer
+    browser = resolve_kind(kinds, "browser_source")
+    is_new = SRC_MUSIC not in obs.inputs()
+    positions = {"game": (x, y), "starting": (round(40 * s), H - h - round(40 * s))}
+    for key, pos in positions.items():
+        scene = cfg["scenes"][key]
+        item = obs.ensure_input(scene, SRC_MUSIC, browser, settings, enabled=enabled)
+        obs.place(scene, item, *pos)
+        obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=item, sceneItemEnabled=enabled)
+    if not enabled:
+        info("Musique désactivée (./strim --musique oui pour la remettre)")
+        return
+    if is_new:  # ensuite F11 choisit si tu l'entends dans ton casque : on ne touche plus a ce reglage
+        obs.call("SetInputAudioMonitorType", inputName=SRC_MUSIC, monitorType="OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT")
+    if set_default_volume(obs, SRC_MUSIC, MIXER_DB["music"], OLD_MIXER_DB["music"]):
+        info(f"Volume de la musique : {MIXER_DB['music']:.0f} dB dans OBS")
+    if refresh:  # le service vient de demarrer : la page n'avait pas pu se charger
+        obs.try_call("PressInputPropertiesButton", inputName=SRC_MUSIC, propertyName="refreshnocache")
+    info("Musique : les viewers choisissent le style (!musique), musique libre de droits NCS")
+
+
+def send_music_command(obs: Obs, text: str) -> None:
+    obs.call("CallVendorRequest", vendorName="obs-browser", requestType="emit_event",
+             requestData={"event_name": "strim-music-command", "event_data": {"user": "strim", "text": text}})
+    info(f"Commande envoyée au lecteur : {text}")
 
 
 def setup_webcam(obs: Obs, cfg: dict, scene: str, kinds: list[str], box, wanted: str | None) -> None:
@@ -668,7 +839,7 @@ def is_third_party_alert(obs: Obs, name: str) -> bool:
 def setup_alerts(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, twitch) -> None:
     """Alertes video maison (overlays/alerts.html) au premier plan de toutes les scenes."""
     query = {"channel": cfg["channel"]}
-    if twitch and not twitch.missing_scopes:
+    if twitch and twitch_api.FOLLOWS_SCOPE in twitch.scopes:
         # Jeton neuf (~4 h) pour les follows ; les abonnements EventSub survivent a son expiration.
         query.update(token=twitch.fresh_token(), client_id=cfg["twitch"]["client_id"], user_id=twitch.user_id)
     settings = {"is_local_file": False, "url": f"{ALERTS_HTML.as_uri()}?{urllib.parse.urlencode(query)}",
@@ -676,7 +847,7 @@ def setup_alerts(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, twitch) 
                 # Son des alertes via OBS : entendu sur le stream meme quand le son du bureau est coupe.
                 "reroute_audio": True}
     browser = resolve_kind(kinds, "browser_source")
-    for key in ("game", "starting", "pause", "end"):
+    for key in ("game", "starting"):
         scene = cfg["scenes"][key]
         item = obs.ensure_input(scene, SRC_ALERTS, browser, settings)
         obs.place(scene, item, 0, 0)
@@ -721,9 +892,11 @@ def ensure_filters(obs: Obs, source: str, filters: list, kinds: list[str]) -> No
         obs.call("SetSourceFilterIndex", sourceName=source, filterName=name, filterIndex=index)
 
 
-def set_default_volume(obs: Obs, name: str, db: float) -> bool:
-    """Regle le volume seulement si le curseur n'a jamais ete touche (0 dB) : on respecte tes reglages."""
-    if abs(obs.call("GetInputVolume", inputName=name)["inputVolumeDb"]) > 0.01 or db == 0:
+def set_default_volume(obs: Obs, name: str, db: float, old_defaults: tuple = ()) -> bool:
+    """Regle le volume seulement si le curseur n'a jamais ete touche (0 dB, ou un ancien reglage par
+    defaut de strim) : on respecte tes reglages."""
+    current = obs.call("GetInputVolume", inputName=name)["inputVolumeDb"]
+    if db == 0 or abs(current - db) < 0.01 or not any(abs(current - v) < 0.01 for v in (0.0, *old_defaults)):
         return False
     obs.call("SetInputVolume", inputName=name, inputVolumeDb=db)
     return True
@@ -806,7 +979,7 @@ def connect_twitch(cfg: dict):
     if client.login != cfg["channel"]:
         warn(f"Compte Twitch connecté ({client.login}) différent de la chaîne du chat ({cfg['channel']})")
     if client.missing_scopes:
-        warn("Autorisations Twitch à mettre à jour (follows) : relance  ./strim --twitch")
+        warn("Autorisations Twitch à mettre à jour (follows, clips F8) : relance  ./strim --twitch")
     return client
 
 
@@ -824,16 +997,14 @@ def update_twitch(cfg: dict, client, game: dict | None, game_key: str | None) ->
         warn(f"Twitch : {exc}")
 
 
-def sync_lua(cfg: dict, countdown: int | None) -> bool:
-    """Transmet l'etat au script Lua (jeu, scenes, compte a rebours) et attend sa reponse."""
+def sync_lua(cfg: dict) -> bool:
+    """Transmet l'etat au script Lua (jeu, noms des scenes) et attend sa reponse."""
     (DATA_DIR / "deaths").mkdir(parents=True, exist_ok=True)
     nonce = uuid.uuid4().hex[:12]
     scenes = cfg["scenes"]
     lines = [f"game={cfg.get('last_game') or 'default'}",
              f"starting_scene={scenes['starting']}", f"game_scene={scenes['game']}",
-             f"pause_scene={scenes['pause']}", f"end_scene={scenes['end']}",
-             f"countdown_end={int(time.time()) + countdown if countdown else 0}",
-             f"nonce={nonce}"]
+             f"auto_deaths={1 if cfg.get('auto_deaths', True) else 0}", f"nonce={nonce}"]
     STATE_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
@@ -873,6 +1044,8 @@ def main(argv: list[str]) -> int:
         return 0
 
     cfg = load_config()
+    if not cfg.get("dock_token"):
+        cfg["dock_token"] = secrets.token_urlsafe(24)
     if args.chaine:
         cfg["channel"] = parse_channel(args.chaine)
     while not cfg["channel"]:
@@ -885,11 +1058,12 @@ def main(argv: list[str]) -> int:
     elif cfg["starting_soon"] is None:
         answer = ask("Image ou vidéo pour la scène Starting soon (glisse le fichier ici, Entrée = écran par défaut) : ")
         cfg["starting_soon"] = check_media(answer) if answer else ""
-    for key, value in (("starting_soon", None), ("pause_image", args.image_pause), ("end_image", args.image_fin)):
-        if value:
-            cfg[key] = check_media(value)
-        elif cfg[key] and not Path(cfg[key]).is_file():
-            raise StrimError(f"Fichier introuvable : {cfg[key]} (redonne le chemin en argument)")
+    if cfg["starting_soon"] and not Path(cfg["starting_soon"]).is_file():
+        raise StrimError(f"Fichier introuvable : {cfg['starting_soon']} (redonne le chemin : ./strim <image>)")
+    if args.morts_auto:
+        cfg["auto_deaths"] = args.morts_auto == "oui"
+    if args.musique:
+        cfg["music"] = args.musique == "oui"
     if args.titre:
         cfg["titles"][args.game and find_game(games, args.game)[0] or cfg.get("last_game") or "default"] = args.titre
     save_json(CONFIG_FILE, cfg)
@@ -904,6 +1078,18 @@ def main(argv: list[str]) -> int:
         info(f"Compte Twitch connecté : {login}")
 
     print("Configuration d'OBS...")
+    if not obs_running():
+        fix_obs_twitch_account()  # avant le lancement : OBS reecrit sa config en quittant
+        dock_added = install_stream_dock(cfg)
+    else:
+        dock_added = False
+        profile = obs_profile_dir()
+        try:
+            if profile and obs_twitch_token_rejected(profile / "basic.ini"):
+                warn("Le compte Twitch connecté dans OBS est refusé par Twitch (erreur 401) : ferme OBS et "
+                     "relance ./strim, qui le corrige en gardant ta clé de stream.")
+        except twitch_api.TwitchError:
+            pass
     obs = Obs()
     version = obs.call("GetVersion")
     streaming = obs.call("GetStreamStatus")["outputActive"]
@@ -914,22 +1100,39 @@ def main(argv: list[str]) -> int:
     info(f"OBS {version['obsVersion']} connecté, canevas {W}x{H}")
 
     ensure_scenes(obs, cfg)
-    setup_screens(obs, cfg, kinds, W, H)
-    game_key, game = setup_game_scene(obs, cfg, args, kinds, W, H, games)
+    setup_screens(obs, cfg, kinds, W, H, args.countdown)
+    game_key, game, boxes = setup_game_scene(obs, cfg, args, kinds, W, H, games)
+    status = service.start_background()
+    if status == "failed":
+        warn("Service de fond injoignable : musique, morts automatiques et clips Twitch inactifs "
+             "(voir data/service.log)")
+    setup_music(obs, cfg, kinds, W, H, boxes.get("music"), refresh=status == "started")
+    if dock_added:
+        info("Panneau « Stream » ajouté à OBS (titre et jeu Twitch) : menu Docks > Stream")
+    elif not stream_dock_installed(cfg):
+        warn("Panneau « Stream » (titre et jeu Twitch) : il sera ajouté au prochain lancement d'OBS par "
+             "./strim. Ou tout de suite : OBS > Docks > Docks de navigateur personnalisés, nom « Stream », "
+             f"URL : {stream_dock_url(cfg)}")
     twitch = connect_twitch(cfg)
     setup_alerts(obs, cfg, kinds, W, H, twitch)
     setup_audio(obs)
     setup_replay(obs)
     save_json(CONFIG_FILE, cfg)
 
-    if sync_lua(cfg, args.countdown):
-        info("Script OBS actif : raccourcis, compteur de morts, son coupé pendant Starting soon/Pause/Fin")
-        if args.countdown:
-            info(f"Compte à rebours : {fmt_duration(args.countdown)}, puis bascule automatique sur "
-                 f"{cfg['scenes']['game']!r}")
+    if args.countdown:
+        info(f"Compte à rebours : {fmt_duration(args.countdown)}, puis bascule automatique sur "
+             f"{cfg['scenes']['game']!r}")
+    if sync_lua(cfg):
+        info("Script OBS actif : raccourcis, compteur de morts, son coupé pendant le Starting soon")
     else:
-        warn("Le script OBS ne répond pas : raccourcis, compteur, compte à rebours et coupure du son inactifs.")
+        warn("Le script OBS ne répond pas : raccourcis, compteur et coupure du son inactifs.")
         print(f"       Ajoute-le une fois : OBS > Outils > Scripts > + > {LUA_SCRIPT}")
+
+    if game and game.get("death_screen") and (game.get("deaths") or args.force_deaths):
+        if cfg["auto_deaths"]:
+            info("Morts comptées automatiquement (écran YOU DIED). Désactiver : ./strim --morts-auto non")
+        else:
+            info("Morts automatiques désactivées (./strim --morts-auto oui pour les réactiver)")
 
     if args.game or args.titre:
         update_twitch(cfg, twitch, game, game_key)
@@ -947,8 +1150,10 @@ def main(argv: list[str]) -> int:
         info("Stream lancé !")
     if args.test_alerte:
         test_alerts(obs, args.test_alerte)
+    if args.test_musique:
+        send_music_command(obs, args.test_musique)
     print("Prêt." + (f" Jeu : {game['name']}" if game else "")
-          + "  Raccourcis : F9 Starting soon, F10 Jeu, F7 Pause, F8 Fin, F6 clip, F11 +1 mort")
+          + "  Raccourcis : F10 Jeu <-> Starting soon, Shift+F10 stream (x2 pour couper), F6 clip, F8 clip Twitch, F11 musique dans ton casque")
     return 0
 
 
