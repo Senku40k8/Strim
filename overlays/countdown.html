@@ -10,6 +10,8 @@
        strim-toggle-scene  -> Jeu <-> Starting soon        (F10)
        strim-stream-start  -> lance le stream               (Shift+F10)
        strim-stream-stop   -> coupe le stream               (Shift+F10 deux fois)
+  3. Au demarrage du stream (Shift+F10, bouton d'OBS...), passe sur la scene de jeu si le Starting
+     soon est a l'antenne, sauf pendant un compte a rebours.
   Tout passe par l'API window.obsstudio (niveau d'acces "tout"), traitee par OBS sans rien bloquer :
   un script qui change de scene directement depuis un raccourci peut figer OBS.
   Parametres d'URL : end (heure de fin, secondes Unix ; 0 = rien), from (scene Starting soon),
@@ -57,6 +59,8 @@ window.addEventListener("strim-toggle-scene", () => {
 });
 window.addEventListener("strim-stream-start", () => { if (obs.startStreaming) obs.startStreaming(); });
 window.addEventListener("strim-stream-stop", () => { if (obs.stopStreaming) obs.stopStreaming(); });
+// Le stream demarre en jeu (evenement d'OBS, quel que soit le moyen de lancer le stream).
+window.addEventListener("obsStreamingStarting", () => { if (!active) switchToGame(); });
 
 function tick() {
   if (!active) { el.textContent = ""; return; }

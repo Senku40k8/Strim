@@ -41,6 +41,8 @@ CHAT_HTML = ROOT / "overlays" / "chat.html"
 SCREEN_HTML = ROOT / "overlays" / "screen.html"
 ALERTS_HTML = ROOT / "overlays" / "alerts.html"
 COUNTDOWN_HTML = ROOT / "overlays" / "countdown.html"
+WEBCAM_FRAME_HTML = ROOT / "overlays" / "webcam_frame.html"
+WEBCAM_MASK_FILE = DATA_DIR / "webcam_mask.png"
 OBS_WS_CONFIG = Path(os.environ.get("APPDATA", "")) / "obs-studio" / "plugin_config" / "obs-websocket" / "config.json"
 OBS_USER_INI = Path(os.environ.get("APPDATA", "")) / "obs-studio" / "user.ini"  # docks du navigateur
 STREAM_DOCK_TITLE = "Stream"
@@ -54,6 +56,7 @@ SRC_COUNTDOWN = "Compte à rebours"
 SRC_ALERTS = "Alertes"
 SRC_STARTING_BG = "Fond Starting soon"
 SRC_MUSIC = "Musique"
+SRC_WEBCAM_FRAME = "Cadre webcam"
 # Anciennes scenes Pause/Fin (versions precedentes) : supprimees si elles ne contiennent que nos sources.
 LEGACY_SCENES = ("Pause", "Fin")
 LEGACY_SOURCES = {"Fond Pause", "Fond Fin", "Chat Twitch (écrans)", "Alertes"}
@@ -98,9 +101,9 @@ MIC_FILTERS = [
 
 # Son du bureau (jeu) : limiteur contre les pics (explosions...) ; niveaux du mixeur par defaut.
 DESKTOP_FILTERS = [("Strim - Limiteur", "limiter_filter", {"threshold": -6.0, "release_time": 60})]
-MIXER_DB = {"desktop": -8.0, "mic": 0.0, "music": -14.0}
+MIXER_DB = {"desktop": -8.0, "mic": 0.0, "music": -18.0}
 # Anciens volumes par defaut : un curseur reste a l'une de ces valeurs = jamais touche, il suit le nouveau.
-OLD_MIXER_DB = {"music": (-10.0,)}
+OLD_MIXER_DB = {"music": (-10.0, -14.0)}
 
 # Constantes OBS
 ALIGN_TOP_LEFT = 5  # OBS_ALIGN_LEFT | OBS_ALIGN_TOP
@@ -108,6 +111,11 @@ ALIGN_TOP_RIGHT = 6  # OBS_ALIGN_RIGHT | OBS_ALIGN_TOP
 ALIGN_TOP_CENTER = 4  # OBS_ALIGN_TOP
 MUSIC_BOX_H = 230  # hauteur de la source Musique (annonces + bandeau), base 1080
 MUSIC_CARD_H = 80  # hauteur du bandeau seul
+WEBCAM_CROP = 0.15  # part de l'image camera rognee a gauche et a droite
+WEBCAM_RADIUS = 18  # coins arrondis de la webcam (px, base 1080)
+WEBCAM_RING = 5  # epaisseur du liseré du cadre
+WEBCAM_GLOW = 22  # marge du halo autour du cadre
+CHAT_MIN_H = 160
 WINDOW_PRIORITY_EXE = 2
 # Page de controle : changer de scene et lancer/couper le stream (window.obsstudio, niveau "tout").
 WEBPAGE_CONTROL_ALL = 5
@@ -208,7 +216,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("items", nargs="*", metavar="jeu|webcam|morts|durée|image",
                    help="un jeu (voir --jeux), 'webcam', 'morts' (force le compteur), une durée de compte "
                         "à rebours (5min, 90s, 10) ou le chemin de l'image Starting soon")
-    p.add_argument("--live", action="store_true", help="lance le stream à la fin (sur le Starting soon)")
+    p.add_argument("--live", action="store_true", help="lance le stream à la fin (sur Jeu ; sur le Starting soon pendant un compte à rebours)")
     p.add_argument("--titre", metavar="TEXTE", help="titre du stream pour ce jeu (gardé pour les fois suivantes)")
     p.add_argument("--twitch", action="store_true", help="connecte ton compte Twitch (catégorie et titre auto)")
     p.add_argument("--test-alerte", nargs="?", const="all", metavar="TYPE",
@@ -224,7 +232,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="musique choisie par le chat (!musique) ; défaut : oui")
     p.add_argument("--test-musique", metavar="COMMANDE",
                    help="envoie une commande au lecteur comme un viewer, ex. \"!style rock\"")
-    p.add_argument("--pas-de-scene", action="store_true", help="ne bascule pas sur le Starting soon à la fin")
+    p.add_argument("--pas-de-scene", action="store_true", help="ne change pas de scène à la fin")
     args = p.parse_args(argv)
 
     args.game = None
@@ -545,6 +553,12 @@ class Obs:
         return res["propertyItems"] if res else []
 
 
+def page_url(page: Path, query: str = "") -> str:
+    """Adresse d'une page locale ; v= change quand le fichier change, pour qu'OBS recharge la page."""
+    version = f"v={int(page.stat().st_mtime)}"
+    return f"{page.as_uri()}?{query + '&' if query else ''}{version}"
+
+
 def unversioned(kind: str) -> str:
     return re.sub(r"_v\d+$", "", kind)
 
@@ -632,7 +646,7 @@ def setup_starting_background(obs: Obs, cfg: dict, kinds: list[str], W: int, H: 
         texts = cfg["screens"]["starting"]
         query = urllib.parse.urlencode({"title": texts.get("title", ""), "subtitle": texts.get("subtitle", ""),
                                         "channel": cfg["channel"]})
-        settings = {"is_local_file": False, "url": f"{SCREEN_HTML.as_uri()}?{query}", "width": W, "height": H,
+        settings = {"is_local_file": False, "url": page_url(SCREEN_HTML, query), "width": W, "height": H,
                     "css": "", "reroute_audio": True, "shutdown": True}
         label = "écran par défaut"
     item = obs.ensure_input(scene, name, kind, settings, replace_other_kind=True)
@@ -653,7 +667,7 @@ def setup_screens(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, countdo
     query = urllib.parse.urlencode({"end": int(time.time()) + countdown if countdown else 0, "from": scene,
                                     "to": cfg["scenes"]["game"], "size": round(64 * s)})
     item = obs.ensure_input(scene, SRC_COUNTDOWN, resolve_kind(kinds, "browser_source"), {
-        "is_local_file": False, "url": f"{COUNTDOWN_HTML.as_uri()}?{query}", "width": W, "height": round(200 * s),
+        "is_local_file": False, "url": page_url(COUNTDOWN_HTML, query), "width": W, "height": round(200 * s),
         "css": "", "shutdown": False, "restart_when_active": False,
         "webpage_control_level": WEBPAGE_CONTROL_ALL}, replace_other_kind=True)
     obs.place(scene, item, 0, 0)
@@ -708,7 +722,8 @@ def layout(W: int, game: dict | None, deaths: bool, webcam: bool, music: bool = 
         boxes["deaths"] = (W - margin, y)
         y += round(95 * s)
     if webcam:
-        cam_h = round(col_w * 9 / 16)
+        # Largeur de la colonne ; hauteur selon l'image rognee (16:9 moins WEBCAM_CROP de chaque cote).
+        cam_h = round(col_w / (16 / 9 * (1 - 2 * WEBCAM_CROP)))
         boxes["webcam"] = (x, y, col_w, cam_h)
         y += cam_h + round(20 * s)
     if music:
@@ -716,7 +731,7 @@ def layout(W: int, game: dict | None, deaths: bool, webcam: bool, music: bool = 
         music_h = round(MUSIC_BOX_H * s)
         boxes["music"] = (x, bottom - music_h, col_w, music_h)
         bottom -= round(MUSIC_CARD_H * s) + round(12 * s)
-    boxes["chat"] = (x, y, col_w, max(bottom - y, round(260 * s)))
+    boxes["chat"] = (x, y, col_w, max(bottom - y, round(CHAT_MIN_H * s)))
     return boxes
 
 
@@ -741,12 +756,14 @@ def setup_game_scene(obs: Obs, cfg: dict, args, kinds: list[str], W: int, H: int
 
     deaths = args.force_deaths or bool(game and game.get("deaths"))
     boxes = layout(W, game, deaths, args.webcam, cfg.get("music", True))
+    # Place de la webcam meme masquee : F12 l'affiche a cet endroit (par-dessus le haut du chat).
+    cam_box = boxes.get("webcam") or layout(W, game, deaths, True, cfg.get("music", True))["webcam"]
     s = W / 1920
 
     # Chat Twitch (page locale, fond transparent).
     x, y, w, h = boxes["chat"]
     item = obs.ensure_input(scene, SRC_CHAT, resolve_kind(kinds, "browser_source"), {
-        "is_local_file": False, "url": f"{CHAT_HTML.as_uri()}?channel={cfg['channel']}",
+        "is_local_file": False, "url": page_url(CHAT_HTML, f"channel={cfg['channel']}"),
         "width": w, "height": h, "css": "", "reroute_audio": True, "shutdown": False,
         "restart_when_active": False})
     obs.place(scene, item, x, y)
@@ -763,11 +780,8 @@ def setup_game_scene(obs: Obs, cfg: dict, args, kinds: list[str], W: int, H: int
     else:
         obs.hide(scene, SRC_DEATHS)
 
-    # Webcam (seulement si demandee ; la camera est liberee quand elle est masquee).
-    if args.webcam:
-        setup_webcam(obs, cfg, scene, kinds, boxes["webcam"], args.camera)
-    else:
-        obs.hide(scene, SRC_WEBCAM)
+    # Webcam : visible seulement si demandee (F12 bascule) ; masquee, la camera est liberee.
+    setup_webcam(obs, cfg, scene, kinds, cam_box, args.camera, visible=args.webcam)
     return key, game, boxes
 
 
@@ -779,7 +793,8 @@ def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refr
         return
     x, y, w, h = box if box else (W - round(410 * s), H - round(MUSIC_BOX_H * s) - round(30 * s),
                                   round(380 * s), round(MUSIC_BOX_H * s))
-    query = urllib.parse.urlencode({"channel": cfg["channel"], "size": round(20 * s)})
+    query = urllib.parse.urlencode({"channel": cfg["channel"], "size": round(20 * s),
+                                    "v": int((ROOT / "overlays" / "music.html").stat().st_mtime)})
     settings = {"is_local_file": False, "url": service.url(f"music.html?{query}"), "width": w, "height": h,
                 "css": "", "reroute_audio": True, "restart_when_active": False,
                 "shutdown": not enabled}  # masquee, une source navigateur continuerait sinon de jouer
@@ -794,7 +809,7 @@ def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refr
     if not enabled:
         info("Musique désactivée (./strim --musique oui pour la remettre)")
         return
-    if is_new:  # ensuite F11 choisit si tu l'entends dans ton casque : on ne touche plus a ce reglage
+    if is_new:  # ensuite F9 choisit si tu l'entends dans ton casque : on ne touche plus a ce reglage
         obs.call("SetInputAudioMonitorType", inputName=SRC_MUSIC, monitorType="OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT")
     if set_default_volume(obs, SRC_MUSIC, MIXER_DB["music"], OLD_MIXER_DB["music"]):
         info(f"Volume de la musique : {MIXER_DB['music']:.0f} dB dans OBS")
@@ -809,7 +824,24 @@ def send_music_command(obs: Obs, text: str) -> None:
     info(f"Commande envoyée au lecteur : {text}")
 
 
-def setup_webcam(obs: Obs, cfg: dict, scene: str, kinds: list[str], box, wanted: str | None) -> None:
+def webcam_mask(source_w: int, source_h: int, side: int, radius: int) -> Path:
+    """Masque PNG (taille de l'image camera) : rectangle arrondi sur la partie gardee apres rognage."""
+    from PIL import Image, ImageDraw
+    k = 4  # sur-echantillonnage pour des coins lisses
+    img = Image.new("L", (source_w * k, source_h * k), 0)
+    ImageDraw.Draw(img).rounded_rectangle((side * k, 0, (source_w - side) * k - 1, source_h * k - 1),
+                                          radius=radius * k, fill=255)
+    rgba = Image.new("RGBA", (source_w, source_h), (255, 255, 255, 0))
+    rgba.putalpha(img.resize((source_w, source_h), Image.LANCZOS))
+    DATA_DIR.mkdir(exist_ok=True)
+    rgba.save(WEBCAM_MASK_FILE)
+    return WEBCAM_MASK_FILE
+
+
+def setup_webcam(obs: Obs, cfg: dict, scene: str, kinds: list[str], box, wanted: str | None,
+                 visible: bool) -> None:
+    """Webcam rognee, coins arrondis et cadre. Toujours preparee (F12 l'affiche ou la masque),
+    visible seulement avec ./strim webcam ; masquee, la camera est liberee."""
     item = obs.ensure_input(scene, SRC_WEBCAM, resolve_kind(kinds, "dshow_input"),
                             {"deactivate_when_not_showing": True}, enabled=False)
     devices = [d for d in obs.list_items(SRC_WEBCAM, "video_device_id") if d["itemValue"]]
@@ -819,16 +851,56 @@ def setup_webcam(obs: Obs, cfg: dict, scene: str, kinds: list[str], box, wanted:
     device = next((d for d in devices if pref and pref in d["itemName"].lower()), None) or \
         (devices[0] if devices else None)
     if device is None:
-        warn("Aucune webcam détectée : source Webcam laissée masquée.")
+        if visible:
+            warn("Aucune webcam détectée : source Webcam laissée masquée.")
+        obs.hide(scene, SRC_WEBCAM_FRAME)
         return
     if pref and pref not in device["itemName"].lower():
         warn(f"Webcam {pref!r} introuvable, utilisation de {device['itemName']!r}")
     obs.call("SetInputSettings", inputName=SRC_WEBCAM, overlay=True,
              inputSettings={"video_device_id": device["itemValue"], "deactivate_when_not_showing": True})
+    obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=item, sceneItemEnabled=visible)
+
+    # Rognage en pixels : il faut la resolution de la camera, connue une fois demarree (sinon la derniere).
+    source_w = source_h = 0
+    deadline = time.monotonic() + (5 if visible else 0)
+    while True:
+        t = obs.call("GetSceneItemTransform", sceneName=scene, sceneItemId=item)["sceneItemTransform"]
+        source_w, source_h = int(t["sourceWidth"]), int(t["sourceHeight"])
+        if source_w or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    if source_w:
+        cfg["webcam_source_width"], cfg["webcam_source_height"] = source_w, source_h
+    source_w = source_w or cfg.get("webcam_source_width") or 0
+    source_h = source_h or cfg.get("webcam_source_height") or 0
+    side = round(source_w * WEBCAM_CROP)
     x, y, w, h = box
-    obs.place(scene, item, x, y, w, h, bounds="OBS_BOUNDS_SCALE_INNER")
-    obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=item, sceneItemEnabled=True)
-    info(f"Webcam : {device['itemName']}")
+    obs.place(scene, item, x, y, w, h, bounds="OBS_BOUNDS_SCALE_INNER", crop=(side, 0, side, 0))
+
+    s = obs.call("GetVideoSettings")["baseWidth"] / 1920
+    radius, ring, glow = round(WEBCAM_RADIUS * s), max(2, round(WEBCAM_RING * s)), round(WEBCAM_GLOW * s)
+    if source_w and source_h:
+        # Coins arrondis : masque applique a l'image camera (avant le rognage de la scene).
+        mask = webcam_mask(source_w, source_h, side, round(radius * source_h / h))
+        filter_kinds = (obs.try_call("GetSourceFilterKindList") or {}).get("sourceFilterKinds") or ["mask_filter_v2"]
+        ensure_filters(obs, SRC_WEBCAM, [("Strim - Coins arrondis", "mask_filter",
+                                          {"type": "mask_alpha_filter.effect", "image_path": str(mask)})],
+                       filter_kinds)
+    # Cadre doux par-dessus (page locale), un peu plus grand que la webcam.
+    pad = ring + glow
+    query = urllib.parse.urlencode({"radius": radius, "ring": ring, "glow": glow})
+    frame = obs.ensure_input(scene, SRC_WEBCAM_FRAME, resolve_kind(kinds, "browser_source"), {
+        "is_local_file": False, "url": page_url(WEBCAM_FRAME_HTML, query), "width": w + 2 * pad,
+        "height": h + 2 * pad, "css": "", "shutdown": False, "restart_when_active": False}, enabled=visible)
+    obs.place(scene, frame, x - pad, y - pad)
+    obs.to_top(scene, frame)
+    obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=frame, sceneItemEnabled=visible)
+
+    state = "affichée" if visible else "prête, masquée (F12 pour l'afficher)"
+    crop_note = f", rognée de {round(WEBCAM_CROP * 100)} % à gauche et à droite" if source_w else \
+        " (résolution inconnue, pas de rognage : lance ./strim webcam une fois)"
+    info(f"Webcam : {device['itemName']} {state}{crop_note}, coins arrondis et cadre")
 
 
 def is_third_party_alert(obs: Obs, name: str) -> bool:
@@ -842,7 +914,7 @@ def setup_alerts(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, twitch) 
     if twitch and twitch_api.FOLLOWS_SCOPE in twitch.scopes:
         # Jeton neuf (~4 h) pour les follows ; les abonnements EventSub survivent a son expiration.
         query.update(token=twitch.fresh_token(), client_id=cfg["twitch"]["client_id"], user_id=twitch.user_id)
-    settings = {"is_local_file": False, "url": f"{ALERTS_HTML.as_uri()}?{urllib.parse.urlencode(query)}",
+    settings = {"is_local_file": False, "url": page_url(ALERTS_HTML, urllib.parse.urlencode(query)),
                 "width": W, "height": H, "css": "", "shutdown": False, "restart_when_active": False,
                 # Son des alertes via OBS : entendu sur le stream meme quand le son du bureau est coupe.
                 "reroute_audio": True}
@@ -983,13 +1055,46 @@ def connect_twitch(cfg: dict):
     return client
 
 
-def update_twitch(cfg: dict, client, game: dict | None, game_key: str | None) -> None:
+DEATHS_MENTION_RE = re.compile(r"\s*[(\[]?\s*compteur de morts[^)\]]*[)\]]?", re.IGNORECASE)
+
+
+def retitle(title: str, old_games: list[str], new_game: str, deaths: bool) -> str | None:
+    """« Joueur MH sur Elden Ring (compteur de morts activé) » -> « Joueur MH sur VALORANT ».
+    old_games : noms possibles de l'ancien jeu (categorie Twitch, catalogue), le plus long d'abord.
+    None si le titre ne cite aucun d'eux (on n'invente pas de titre) ou ne change pas."""
+    if not (title and new_game):
+        return None
+    new = None
+    for old in sorted({g for g in old_games if g}, key=len, reverse=True):
+        if norm(old) == norm(new_game):
+            continue
+        pattern = re.compile(r"\s*".join(re.escape(w) for w in old.split()), re.IGNORECASE)
+        if pattern.search(title):
+            new = pattern.sub(lambda m: new_game, title)
+            break
+    if new is None:
+        return None
+    if not deaths:
+        new = DEATHS_MENTION_RE.sub("", new).strip()
+    return new if new != title else None
+
+
+def update_twitch(cfg: dict, client, game: dict | None, game_key: str | None, games: dict) -> None:
     if client is None:
         warn("Catégorie/titre Twitch non mis à jour : connecte ton compte une fois avec  ./strim --twitch")
         return
     title = cfg["titles"].get(game_key or "") or cfg["titles"].get("default")
     try:
         game_id, category = client.find_category(game.get("twitch_category") or game["name"]) if game else (None, None)
+        if not title and game and game_key:
+            # Pas de titre pour ce jeu : on reprend le titre actuel en y changeant le nom du jeu.
+            current = client.get_channel()
+            known = [current["game_name"]] + [n for g in games.values() if isinstance(g, dict)
+                                              for n in (g.get("name"), g.get("twitch_category"))]
+            title = retitle(current["title"], known, game.get("twitch_category") or game["name"],
+                            bool(game.get("deaths")))
+            if title:
+                cfg["titles"][game_key] = title
         client.update_channel(game_id=game_id, title=title)
         parts = [f"catégorie {category!r}" if category else "", f"titre {title!r}" if title else ""]
         info("Twitch : " + ", ".join(p for p in parts if p))
@@ -1135,7 +1240,7 @@ def main(argv: list[str]) -> int:
             info("Morts automatiques désactivées (./strim --morts-auto oui pour les réactiver)")
 
     if args.game or args.titre:
-        update_twitch(cfg, twitch, game, game_key)
+        update_twitch(cfg, twitch, game, game_key, games)
 
     save_json(CONFIG_FILE, cfg)  # jetons Twitch eventuellement rafraichis
     preflight(obs)
@@ -1143,8 +1248,10 @@ def main(argv: list[str]) -> int:
     if streaming:
         info("Stream en cours : scène active inchangée")
     elif not args.pas_de_scene or args.live:
-        obs.call("SetCurrentProgramScene", sceneName=cfg["scenes"]["starting"])
-        info(f"Scène active : {cfg['scenes']['starting']!r}")
+        # Par defaut on est en jeu ; le Starting soon seulement pendant un compte a rebours.
+        target = cfg["scenes"]["starting" if args.countdown else "game"]
+        obs.call("SetCurrentProgramScene", sceneName=target)
+        info(f"Scène active : {target!r}")
     if args.live and not streaming:
         obs.call("StartStream")
         info("Stream lancé !")
@@ -1153,7 +1260,7 @@ def main(argv: list[str]) -> int:
     if args.test_musique:
         send_music_command(obs, args.test_musique)
     print("Prêt." + (f" Jeu : {game['name']}" if game else "")
-          + "  Raccourcis : F10 Jeu <-> Starting soon, Shift+F10 stream (x2 pour couper), F6 clip, F8 clip Twitch, F11 musique dans ton casque")
+          + "  Raccourcis : F10 Jeu <-> Starting soon, Shift+F10 stream (x2 pour couper), F6 clip, F8 clip Twitch, F9 musique dans ton casque, F12 webcam")
     return 0
 
 

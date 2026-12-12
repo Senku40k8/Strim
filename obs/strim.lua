@@ -6,7 +6,8 @@
     Shift+F10      lance le stream ; deux fois en 3 s pour le couper (pas de coupure par accident)
     F6             clip (replay buffer)
     F8             clip Twitch (en live ; la touche reste aussi utilisable par Medal)
-    F11            musique dans ton casque : coupee / remise (elle continue sur le stream)
+    F12            webcam (et son cadre) affichee / masquee sur la scene Jeu
+    F9             musique dans ton casque : coupee / remise (elle continue sur le stream)
     Morts : comptees automatiquement (service.py) ; +1 / -1 / remise a zero existent sans touche
     par defaut, a attribuer dans les Raccourcis clavier si besoin.
 
@@ -33,16 +34,18 @@ local MUTED_FILE = DATA_DIR .. "/muted_by_strim.txt"
 local CLIP_REQUEST_FILE = DATA_DIR .. "/clip_request.txt" -- lu par service.py (cree le clip Twitch)
 local CONTROL_SOURCE = "Compte à rebours"
 local MUSIC_SOURCE = "Musique"
+local WEBCAM_SOURCES = { "Webcam", "Cadre webcam" } -- la premiere decide (affichee ou non)
 local MONITOR_NONE = obs.OBS_MONITORING_TYPE_NONE or 0 -- sortie vers le stream seulement
 local MONITOR_AND_OUTPUT = obs.OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT or 2 -- stream + casque
 
-local HOTKEYS_VERSION = 6 -- a incrementer quand les raccourcis par defaut changent
+local HOTKEYS_VERSION = 8 -- a incrementer quand les raccourcis par defaut changent
 local HOTKEYS = {
   { id = "strim_toggle_scene",  desc = "Strim : Jeu <-> Starting soon",            key = "OBS_KEY_F10" },
   { id = "strim_toggle_stream", desc = "Strim : lancer / couper le stream (x2)",   key = "OBS_KEY_F10", shift = true },
   { id = "strim_clip",          desc = "Strim : sauvegarder un clip",              key = "OBS_KEY_F6" },
   { id = "strim_twitch_clip",   desc = "Strim : clip Twitch",                      key = "OBS_KEY_F8" },
-  { id = "strim_music_monitor", desc = "Strim : musique dans mon casque (on/off)",  key = "OBS_KEY_F11" },
+  { id = "strim_webcam_toggle",  desc = "Strim : webcam affichée / masquée",       key = "OBS_KEY_F12" },
+  { id = "strim_music_monitor", desc = "Strim : musique dans mon casque (on/off)",  key = "OBS_KEY_F9" },
   -- Sans touche par defaut (morts comptees automatiquement) ; service.py declenche strim_deaths_inc.
   { id = "strim_deaths_inc",    desc = "Strim : +1 mort" },
   { id = "strim_deaths_dec",    desc = "Strim : -1 mort" },
@@ -198,12 +201,34 @@ local function on_music_monitor(pressed)
                                         or "Musique de nouveau dans le casque")
 end
 
+-- Webcam et cadre sur la scene de jeu. Meme appel que les raccourcis « Afficher/Masquer » integres
+-- d'OBS (libobs, sans attendre l'interface). Masquee, la camera est liberee par OBS.
+local function on_webcam_toggle(pressed)
+  if not pressed then return end
+  local scene_source = obs.obs_get_source_by_name(scenes.game)
+  if scene_source == nil then return end
+  local scene = obs.obs_scene_from_source(scene_source)
+  local show = nil
+  for _, name in ipairs(WEBCAM_SOURCES) do
+    local item = obs.obs_scene_find_source(scene, name)
+    if item ~= nil then
+      if show == nil then show = not obs.obs_sceneitem_visible(item) end
+      obs.obs_sceneitem_set_visible(item, show)
+    end
+  end
+  obs.obs_source_release(scene_source)
+  if show == nil then
+    obs.script_log(obs.LOG_WARNING, "Pas de webcam dans la scene " .. scenes.game .. " : lance ./strim webcam une fois")
+  end
+end
+
 local CALLBACKS = {
   strim_toggle_scene = on_toggle_scene,
   strim_toggle_stream = on_toggle_stream,
   strim_clip = on_clip,
   strim_twitch_clip = on_twitch_clip,
   strim_music_monitor = on_music_monitor,
+  strim_webcam_toggle = on_webcam_toggle,
   strim_deaths_inc = function(pressed) if pressed then set_count(count + 1) end end,
   strim_deaths_dec = function(pressed) if pressed then set_count(count - 1) end end,
   strim_deaths_reset = on_reset,
@@ -298,7 +323,7 @@ end
 function script_description()
   return [[<h3>strim</h3>
 <p><b>F10</b> Jeu &lt;-&gt; Starting soon · <b>Shift+F10</b> lancer le stream (deux fois pour le couper)<br>
-<b>F6</b> clip · <b>F8</b> clip Twitch · <b>F11</b> musique dans le casque (on/off)<br>
+<b>F6</b> clip · <b>F8</b> clip Twitch · <b>F9</b> musique dans le casque (on/off) · <b>F12</b> webcam (on/off)<br>
 Morts comptées automatiquement ; +1 / -1 / zéro à attribuer si besoin.<br>
 Modifiables dans Paramètres &gt; Raccourcis clavier.</p>
 <p><b>Son coupé</b> (bureau + micros) pendant le Starting soon.</p>

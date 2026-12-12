@@ -21,7 +21,9 @@ Configure OBS pour streamer sur Twitch en une commande :
 ```
 
 Le script peut être relancé autant de fois que nécessaire : il met à jour ce qui existe, sans jamais
-rien dupliquer. Hors stream, il termine sur la scène Starting soon.
+rien dupliquer. Hors stream, il termine sur la scène Jeu (sur le Starting soon seulement avec un
+compte à rebours). Au lancement du stream (Shift+F10 ou bouton d'OBS), OBS passe aussi sur Jeu, sauf
+pendant un compte à rebours.
 
 ## Installation (une seule fois)
 
@@ -54,7 +56,8 @@ Les changements de scène et le démarrage du stream passent par la source « Co
 | **Shift+F10** | Démarre le stream ; pour le couper, deux fois en 3 s |
 | F6 | Clip : sauvegarde les 30 dernières secondes dans le dossier Vidéos |
 | F8 | Clip Twitch (en live). La touche reste utilisable par Medal : un seul appui fait les deux clips. |
-| F11 | Musique dans ton casque : coupée / remise. Elle continue sur le stream. |
+| F9 | Musique dans ton casque : coupée / remise. Elle continue sur le stream. |
+| F12 | Webcam (et son cadre) affichée / masquée sur la scène Jeu. Masquée, la caméra est libérée. |
 
 Les morts sont comptées automatiquement. Les actions « +1 mort », « −1 mort » et « morts à zéro »
 (deux appuis en 3 s) existent toujours, sans touche par défaut : attribue-leur une touche dans les
@@ -72,6 +75,15 @@ réactive que ce qu'il a lui-même coupé : un micro que tu avais coupé toi-mê
 
 Les anciennes scènes Pause et Fin sont supprimées par `./strim`, sauf si tu y as ajouté tes propres
 sources.
+
+La webcam (`./strim webcam`) est rognée de 15 % à gauche et à droite, et prend la largeur de la
+colonne de droite (380×305 en 1080p). Elle a des coins arrondis et un cadre doux (liseré en dégradé
+qui tourne lentement, léger halo : `overlays/webcam_frame.html`). Rognage, arrondi et cadre se
+règlent avec `WEBCAM_CROP`, `WEBCAM_RADIUS`, `WEBCAM_RING` et `WEBCAM_GLOW` dans `strim.py`.
+Sans le mot `webcam`, elle est quand même préparée mais masquée : F12 l'affiche (par-dessus le haut
+du chat, qui n'a pas été raccourci pour elle). Le titre du stream suit le jeu : en passant d'Elden Ring à Valorant sans
+titre enregistré pour Valorant, « … sur Elden Ring (compteur de morts activé) » devient « … sur
+VALORANT ». Le titre est ensuite gardé pour ce jeu, et modifiable dans le panneau Stream.
 
 Les sources sont verrouillées pour éviter de les déplacer par accident. Leur placement se règle
 dans `games.json` (voir ci-dessous) ; relance ensuite `./strim`.
@@ -132,7 +144,7 @@ et le « rap » du pluggnb.
   sur le Starting soon. La musique continue en changeant de scène, et elle n'est **pas** coupée
   sur le Starting soon : seuls le micro et le son du bureau le sont.
 - Le volume des viewers (0 à 100) est plafonné par le curseur « Musique » du mixeur d'OBS
-  (−14 dB au départ) : à 100, la musique ne couvre pas le jeu.
+  (−18 dB au départ) : à 100, la musique ne couvre pas le jeu.
 - Styles et playlists se changent dans `overlays/music.json`. N'y mets que de la musique autorisée
   sur Twitch. NCS demande de créditer les artistes : le bandeau affiche le titre et « Musique : NCS ».
 - `./strim --musique non` coupe la musique, `--musique oui` la remet.
@@ -243,6 +255,7 @@ avant de streamer. Journal : `data/service.log`.
 | `overlays/alerts.html` | Alertes vidéo (subs, gifts, bits, raids, follows). |
 | `overlays/music.html`, `overlays/music.json` | Lecteur de musique piloté par le chat, et ses styles. |
 | `overlays/stream.html` | Panneau Stream d'OBS : titre et jeu Twitch. |
+| `overlays/webcam_frame.html` | Cadre autour de la webcam. |
 | `overlays/chat.html`, `overlays/screen.html` | Overlay du chat et Starting soon par défaut. |
 | `assets/` | Image du Starting soon et vidéos des alertes. |
 | `games.json` | Catalogue des jeux. |

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Strim - Cadre webcam</title>
+<!--
+  Cadre doux autour de la webcam : liseré en dégradé qui tourne lentement, avec un léger halo.
+  La source fait la taille de la webcam + (glow + ring) de chaque côté ; strim.py la place.
+  Les coins de la camera sont arrondis par un masque OBS (meme rayon que le bord interieur ici).
+  URL : webcam_frame.html?radius=18&ring=5&glow=24
+-->
+<style>
+  @property --angle { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+  :root { --radius: 18px; --ring: 5px; --glow: 24px; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  .halo, .ring { position: absolute; inset: var(--glow); border-radius: calc(var(--radius) + var(--ring)); }
+  /* Halo exterieur : ombre douce seulement (le centre reste transparent). */
+  .halo { box-shadow: 0 0 calc(var(--glow) * .75) rgba(155, 107, 255, .45),
+                      0 0 calc(var(--glow) * .3) rgba(255, 120, 200, .35); }
+  /* Liseré : degrade conique, evide au centre (on ne garde que la bordure). */
+  .ring {
+    padding: var(--ring);
+    background: conic-gradient(from var(--angle), #9b6bff, #ff7ac8, #7ad7ff, #9b6bff);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    animation: spin 12s linear infinite;
+    opacity: .95;
+  }
+  @keyframes spin { to { --angle: 360deg; } }
+</style>
+</head>
+<body>
+<div class="halo"></div>
+<div class="ring"></div>
+<script>
+const params = new URLSearchParams(location.search);
+for (const k of ["radius", "ring", "glow"]) {
+  if (params.get(k)) document.documentElement.style.setProperty(`--${k}`, `${Number(params.get(k))}px`);
+}
+</script>
+</body>
+</html>
