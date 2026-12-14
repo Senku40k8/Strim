@@ -50,16 +50,28 @@ let login = "", gameId = null, original = { title: "", game_id: "" }, searchTime
 
 function status(text, kind = "") { $("status").textContent = text; $("status").className = kind; }
 
+// Panneau ouvert depuis le fichier local : l'API est celle du service de strim.
+const BASE = location.protocol === "file:" ? "http://localhost:17385" : "";
+let offline = false;
+
 async function api(method, path, body) {
-  const res = await fetch(path, { method, headers: { "X-Strim-Token": token, "Content-Type": "application/json" },
+  let res;
+  try {
+    res = await fetch(BASE + path, { method, headers: { "X-Strim-Token": token, "Content-Type": "application/json" },
                                   body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
+  } catch (e) {
+    // Service pas encore lance (OBS ouvert avant ./strim) : on reessaie tout seul.
+    offline = true;
+    throw new Error("En attente du service de strim (lance ./strim)… nouvel essai automatique");
+  }
+  if (offline) { offline = false; status(""); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
   return data;
 }
 
 function showCurrent(ch) {
-  original = { title: ch.title || "", game_id: ch.game_id || "" };
+  original = { title: ch.title || "", game_id: ch.game_id || "", game_name: ch.game_name || "" };
   if (ch.login) login = ch.login;
   $("current").innerHTML = "";
   const b = document.createElement("b");
@@ -73,7 +85,10 @@ function showCurrent(ch) {
 async function load() {
   status("");
   try { showCurrent(await api("GET", "/api/channel")); }
-  catch (e) { $("current").textContent = ""; status(e.message, "err"); }
+  catch (e) {
+    $("current").textContent = ""; status(e.message, "err");
+    if (offline) setTimeout(load, 3000);
+  }
 }
 
 function renderSuggest(list) {
@@ -156,6 +171,21 @@ $("save").onclick = save;
 $("reload").onclick = load;
 if (!token) status("Adresse sans jeton : relance ./strim, qui configure ce panneau.", "err");
 else load();
+
+// Mise a jour toute seule (./strim <jeu> change titre et categorie) : toutes les 15 s, et quand on
+// revient sur OBS, sauf pendant que tu modifies un champ.
+function editing() {
+  const a = document.activeElement;
+  return a === $("title") || a === $("game") || $("save").disabled
+    || $("title").value !== original.title || $("game").value !== original.game_name;
+}
+async function refresh() {
+  if (!token || editing()) return;
+  try { showCurrent(await api("GET", "/api/channel")); } catch (e) { /* reessai au prochain tour */ }
+}
+setInterval(refresh, 15000);
+window.addEventListener("focus", refresh);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>
 </body>
 </html>

@@ -14,7 +14,7 @@ Configure OBS pour streamer sur Twitch en une commande :
 ./strim valorant                   # capture VALORANT (et catégorie Twitch), sans webcam
 ./strim eldenring webcam           # Elden Ring + webcam + compteur de morts
 ./strim eldenring 5min --live      # lance le stream sur le Starting soon, puis passe sur Jeu après 5 min
-./strim eldenring --titre "Run sans mourir ?"   # titre du stream (gardé pour ce jeu)
+./strim eldenring cam Petit elden ring en détente   # titre pour ce stream seulement
 ./strim chemin/image.gif           # change l'image (ou vidéo) du Starting soon
 ./strim --jeux                     # liste des jeux connus
 ./strim --help                     # toutes les options
@@ -88,6 +88,15 @@ du chat, qui n'a pas été raccourci pour elle). Le titre du stream suit le jeu 
 titre enregistré pour Valorant, « … sur Elden Ring (compteur de morts activé) » devient « … sur
 VALORANT ». Le titre est ensuite gardé pour ce jeu, et modifiable dans le panneau Stream.
 
+Pour un autre titre le temps d'un stream, écris-le après le jeu :
+`./strim eldenring cam Petit elden ring en détente` (ou `--titre "..."` ; mets le titre entre
+guillemets s'il contient une apostrophe). Il n'est pas gardé : la fois suivante, le titre par défaut
+du jeu (`stream_title` dans `games.json`) revient. Un titre changé dans le panneau Stream ne sert que
+pour les jeux sans titre par défaut. Un titre propre
+à un autre jeu (« Valo sur les serveurs canadiens ») n'est jamais repris : sans titre prévu, le
+nouveau jeu prend son nom comme titre. Le panneau Stream se met à jour tout seul toutes les 15 s
+(sauf pendant que tu modifies un champ).
+
 Les sources sont verrouillées pour éviter de les déplacer par accident. Leur placement se règle
 dans `games.json` (voir ci-dessous) ; relance ensuite `./strim`.
 
@@ -120,8 +129,9 @@ Chaque jeu indique :
   Monster Hunter Wilds : tu gardes la musique du jeu) ;
 - éventuellement le nom de sa catégorie Twitch (`twitch_category`) ;
 - éventuellement `"death_screen": "you_died"` pour compter les morts automatiquement (voir ci-dessous) ;
-- éventuellement `stream_title`, le titre du stream par défaut pour ce jeu. Un titre choisi dans le
-  panneau Stream ou avec `--titre` reste prioritaire. Titres actuels : Valorant « Valo sur les
+- éventuellement `stream_title`, le titre du stream par défaut pour ce jeu, remis à chaque
+  `./strim <jeu>` (sauf titre donné pour ce stream). Titres actuels : Elden Ring « Joueur Monster
+  Hunter sur Elden Ring (compteur de morts activé) », Valorant « Valo sur les
   serveurs canadiens », Monster Hunter Wilds « je régule l'environnement », Cyberpunk 2077 « A la
   recherche d'une cyber-piquouze pour mon cyber-paf ».
 
@@ -272,10 +282,14 @@ Options à ajouter à l'URL de la source « Chat Twitch » :
 
 ## Service de fond
 
-`./strim` lance `service.py` en arrière-plan, sans fenêtre. Il sert les pages de la musique et du
-panneau Stream sur `http://localhost:17385` (YouTube refuse de jouer depuis un fichier local), compte
-les morts et crée les clips F8. Il s'arrête tout seul quand OBS se ferme : lance toujours `./strim`
-avant de streamer. Journal : `data/service.log`.
+`./strim` lance `service.py` en arrière-plan, sans fenêtre, avant d'ouvrir OBS. Il sert la page
+de la musique sur `http://localhost:17385` (YouTube refuse de jouer depuis un fichier local), répond
+au panneau Stream, compte les morts et crée les clips F8. Il s'arrête tout seul quand OBS se ferme :
+lance toujours `./strim` avant de streamer. Journal : `data/service.log`.
+
+Le panneau Stream est un fichier local : il s'affiche toujours, même si OBS est ouvert sans
+`./strim`, et se connecte au service dès qu'il répond (« En attente du service de strim… » en
+attendant, avec un nouvel essai toutes les 3 s).
 
 ## Fichiers
 

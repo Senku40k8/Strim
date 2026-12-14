@@ -218,13 +218,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         prog="strim",
         description="Configure OBS pour le stream : scènes, capture du jeu, chat, alertes, webcam, "
                     "compteur de morts, micro, clips et infos Twitch.",
-        epilog="Exemples : ./strim   |   ./strim valorant   |   ./strim eldenring webcam 5min --live",
+        epilog="Exemples : ./strim   |   ./strim valorant   |   ./strim eldenring webcam 5min --live   |   "
+               "./strim eldenring cam Petit elden ring en détente",
     )
-    p.add_argument("items", nargs="*", metavar="jeu|webcam|morts|durée|image",
+    p.add_argument("items", nargs="*", metavar="jeu|webcam|morts|durée|image|titre",
                    help="un jeu (voir --jeux), 'webcam', 'morts' (force le compteur), une durée de compte "
-                        "à rebours (5min, 90s, 10) ou le chemin de l'image Starting soon")
+                        "à rebours (5min, 90s, 10), le chemin de l'image Starting soon, puis le titre du "
+                        "stream (tous les mots qui suivent, pour ce stream seulement)")
     p.add_argument("--live", action="store_true", help="lance le stream à la fin (sur Jeu ; sur le Starting soon pendant un compte à rebours)")
-    p.add_argument("--titre", metavar="TEXTE", help="titre du stream pour ce jeu (gardé pour les fois suivantes)")
+    p.add_argument("--titre", metavar="TEXTE", help="titre du stream, pour ce stream seulement "
+                   "(comme les mots après le jeu)")
     p.add_argument("--twitch", action="store_true", help="connecte ton compte Twitch (catégorie et titre auto)")
     p.add_argument("--test-alerte", nargs="?", const="all", metavar="TYPE",
                    choices=["follow", "sub", "gift", "gifts", "cheer", "raid", "tip", "all"],
@@ -251,9 +254,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args.force_deaths = False
     args.image = None
     args.countdown = None
+    title_words = []
     for item in args.items:
         low = item.lower()
-        if low in WEBCAM_WORDS:
+        if title_words:  # le titre a commence : tout le reste en fait partie
+            title_words.append(item)
+        elif low in WEBCAM_WORDS:
             args.webcam = True
         elif low in DEATHS_WORDS:
             args.force_deaths = True
@@ -264,7 +270,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         elif args.game is None:
             args.game = item
         else:
-            p.error(f"un seul jeu à la fois ({args.game!r} et {item!r})")
+            title_words.append(item)  # apres le jeu : debut du titre du stream
+    if title_words and title_words[-1].lower() in WEBCAM_WORDS:  # ./strim valo Mon titre cam
+        title_words.pop()
+        args.webcam = True
+    args.title = " ".join(title_words).strip() or (args.titre or "").strip() or None
     return args
 
 
@@ -400,7 +410,9 @@ def enable_websocket_config() -> None:
 
 
 def stream_dock_url(cfg: dict) -> str:
-    return service.url(f"stream.html#token={cfg['dock_token']}")
+    # Fichier local (et non une page du service) : le panneau s'affiche meme si le service n'est pas
+    # encore lance, et se connecte a lui des qu'il repond.
+    return (ROOT / "overlays" / "stream.html").as_uri() + f"#token={cfg['dock_token']}"
 
 
 def stream_dock_installed(cfg: dict) -> bool:
@@ -698,6 +710,28 @@ def ensure_scenes(obs: Obs, cfg: dict) -> bool:
     return set(obs.scene_names()) != before
 
 
+def looping_gif(path: str) -> str:
+    """GIF sans boucle infinie (joue une fois puis se fige dans OBS) : copie qui boucle, dans data/.
+    On ajoute juste le bloc NETSCAPE2.0 (boucle infinie) apres l'en-tete : images intactes."""
+    data = Path(path).read_bytes()
+    if data[:6] not in (b"GIF87a", b"GIF89a"):
+        return path
+    i = data.find(b"NETSCAPE2.0")
+    if i != -1:
+        if data[i + 13:i + 15] == b"\x00\x00":  # deja en boucle infinie
+            return path
+        data = data[:i + 13] + b"\x00\x00" + data[i + 15:]
+    else:
+        flags = data[10]
+        start = 13 + (3 * 2 ** ((flags & 7) + 1) if flags & 0x80 else 0)
+        data = b"GIF89a" + data[6:start] + b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00" + data[start:]
+    out = DATA_DIR / f"boucle-{Path(path).name}"
+    DATA_DIR.mkdir(exist_ok=True)
+    if not out.exists() or out.read_bytes() != data:
+        out.write_bytes(data)
+    return str(out)
+
+
 def setup_starting_background(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int) -> None:
     """Fond du Starting soon : image/video fournie, sinon overlays/screen.html."""
     scene, name, media = cfg["scenes"]["starting"], SRC_STARTING_BG, cfg["starting_soon"]
@@ -708,7 +742,8 @@ def setup_starting_background(obs: Obs, cfg: dict, kinds: list[str], W: int, H: 
         label = Path(media).name
     elif media:
         kind = resolve_kind(kinds, "image_source")
-        settings = {"file": media, "unload": False}
+        shown = looping_gif(media) if Path(media).suffix.lower() == ".gif" else media
+        settings = {"file": shown, "unload": False}
         crop = letterbox_crop(media)
         label = Path(media).name
     else:
@@ -896,7 +931,10 @@ def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refr
                 game: dict | None = None) -> None:
     """Lecteur de musique choisi par le chat, partage par les deux scenes (pas de coupure en changeant)."""
     s = W / 1920
+    # Jeu sans musique du chat (Elden Ring...) : pas de musique, et le son de la video du Starting
+    # soon reste actif. Avec la musique, la video du Starting soon est muette (la musique la remplace).
     enabled = music_wanted(cfg, game)
+    starting_video_sound(obs, not enabled)
     if not enabled and SRC_MUSIC not in obs.inputs():
         return
     x, y, w, h = box if box else (W - round(410 * s), H - round(MUSIC_BOX_H * s) - round(30 * s),
@@ -915,9 +953,9 @@ def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refr
         obs.place(scene, item, *pos)
         obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=item, sceneItemEnabled=enabled)
     if not enabled:
-        if cfg.get("music", True):
-            info(f"Pas de musique du chat sur {game['name']} : tu gardes celle du jeu "
-                 "(\"music\" dans games.json)")
+        if cfg.get("music", True) and game:
+            info(f"Pas de musique du chat sur {game['name']} : tu gardes celle du jeu, et le son du "
+                 "Starting soon")
         else:
             info("Musique désactivée (./strim --musique oui pour la remettre)")
         return
@@ -928,6 +966,14 @@ def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refr
     if refresh:  # le service vient de demarrer : la page n'avait pas pu se charger
         obs.try_call("PressInputPropertiesButton", inputName=SRC_MUSIC, propertyName="refreshnocache")
     info("Musique : les viewers choisissent le style (!musique), musique libre de droits NCS")
+
+
+def starting_video_sound(obs: Obs, on: bool) -> None:
+    """Son de la video du Starting soon : actif seulement quand il n'y a pas de musique du chat."""
+    if obs.inputs().get(SRC_STARTING_BG) != "ffmpeg_source":
+        return
+    obs.call("SetInputMute", inputName=SRC_STARTING_BG, inputMuted=not on)
+    info("Son de la vidéo du Starting soon : " + ("actif" if on else "coupé (la musique du chat le remplace)"))
 
 
 def send_music_command(obs: Obs, text: str) -> None:
@@ -1266,12 +1312,15 @@ def retitle(title: str, old_games: list[str], new_game: str, deaths: bool) -> st
     return new if new != title else None
 
 
-def update_twitch(cfg: dict, client, game: dict | None, game_key: str | None, games: dict) -> None:
+def update_twitch(cfg: dict, client, game: dict | None, game_key: str | None, games: dict,
+                  custom: str | None = None) -> None:
     if client is None:
         warn("Catégorie/titre Twitch non mis à jour : connecte ton compte une fois avec  ./strim --twitch")
         return
-    # Priorite : titre que tu as choisi pour ce jeu (panneau Stream, --titre), puis celui du catalogue.
-    title = cfg["titles"].get(game_key or "") or (game or {}).get("stream_title") or cfg["titles"].get("default")
+    # Priorite : titre donne pour ce stream (./strim jeu Mon titre), puis le titre par defaut du jeu
+    # (games.json), puis le dernier titre mis pour ce jeu (panneau Stream). Le titre donne n'est pas garde.
+    title = (custom or (game or {}).get("stream_title") or cfg["titles"].get(game_key or "")
+             or cfg["titles"].get("default"))
     try:
         game_id, category = client.find_category(game.get("twitch_category") or game["name"]) if game else (None, None)
         if not title and game and game_key:
@@ -1281,6 +1330,12 @@ def update_twitch(cfg: dict, client, game: dict | None, game_key: str | None, ga
                                               for n in (g.get("name"), g.get("twitch_category"))]
             title = retitle(current["title"], known, game.get("twitch_category") or game["name"],
                             bool(game.get("deaths")))
+            # Titre actuel propre a un autre jeu (« Valo sur les serveurs canadiens »...) : on ne le
+            # garde pas, on met le nom du jeu (a changer dans le panneau Stream).
+            others = {norm(t) for k, g in games.items() if isinstance(g, dict) and k != game_key
+                      for t in (g.get("stream_title"), cfg["titles"].get(k)) if t}
+            if not title and norm(current["title"]) in others:
+                title = game.get("twitch_category") or game["name"]
             if title:
                 cfg["titles"][game_key] = title
         client.update_channel(game_id=game_id, title=title)
@@ -1371,8 +1426,6 @@ def main(argv: list[str]) -> int:
         if wanted.lower() not in (cfg.get("valorant_accounts") or {}):
             raise StrimError(f"Pas de compte Valorant en {wanted!r} : ./strim --valo-compte Pseudo#TAG@{wanted.lower()}")
         cfg["valorant_account"] = wanted.lower()
-    if args.titre:
-        cfg["titles"][args.game and find_game(games, args.game)[0] or cfg.get("last_game") or "default"] = args.titre
     save_json(CONFIG_FILE, cfg)
 
     if args.twitch:
@@ -1398,6 +1451,9 @@ def main(argv: list[str]) -> int:
                      "relance ./strim, qui le corrige en gardant ta clé de stream.")
         except twitch_api.TwitchError:
             pass
+    # Service de fond avant OBS : le panneau « Stream » et la musique sont des pages qu'il sert, chargees
+    # des l'ouverture d'OBS (sinon « Le serveur a refusé la connexion » dans le panneau).
+    status = service.start_background()
     obs = Obs()
     version = obs.call("GetVersion")
     streaming = obs.call("GetStreamStatus")["outputActive"]
@@ -1410,7 +1466,6 @@ def main(argv: list[str]) -> int:
     ensure_scenes(obs, cfg)
     setup_screens(obs, cfg, kinds, W, H, args.countdown)
     game_key, game, boxes = setup_game_scene(obs, cfg, args, kinds, W, H, games)
-    status = service.start_background()
     if status == "failed":
         warn("Service de fond injoignable : musique, morts automatiques et clips Twitch inactifs "
              "(voir data/service.log)")
@@ -1442,8 +1497,8 @@ def main(argv: list[str]) -> int:
         else:
             info("Morts automatiques désactivées (./strim --morts-auto oui pour les réactiver)")
 
-    if args.game or args.titre:
-        update_twitch(cfg, twitch, game, game_key, games)
+    if args.game or args.title:
+        update_twitch(cfg, twitch, game, game_key, games, custom=args.title)
 
     save_json(CONFIG_FILE, cfg)  # jetons Twitch eventuellement rafraichis
     preflight(obs, cfg)

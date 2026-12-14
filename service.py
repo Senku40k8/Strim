@@ -35,7 +35,7 @@ import death_watch
 import twitch_api
 import valorant_rank
 
-VERSION = "6"  # a incrementer quand ce fichier change : ./strim remplace alors l'ancien service
+VERSION = "8"  # a incrementer quand ce fichier change : ./strim remplace alors l'ancien service
 PORT = 17385
 ROOT = Path(__file__).resolve().parent
 OVERLAYS_DIR = ROOT / "overlays"
@@ -48,6 +48,7 @@ CLIPS_FILE = DATA_DIR / "clips.txt"
 OBS_WS_CONFIG = Path(os.environ.get("APPDATA", "")) / "obs-studio" / "plugin_config" / "obs-websocket" / "config.json"
 HEARTBEAT_STALE = 5
 LOOP_SECONDS = 0.05
+OBS_START_GRACE = 120  # secondes pour qu'OBS demarre quand ./strim lance le service avant lui
 
 
 def url(page: str) -> str:
@@ -123,7 +124,7 @@ def api_set_channel(body: dict):
         if not title and not game_id:
             raise twitch_api.TwitchError("Rien à changer")
         client.update_channel(game_id=game_id, title=title or None)
-        if title:  # ./strim reutilisera ce titre pour ce jeu au lieu de remettre l'ancien
+        if title:  # ./strim reutilisera ce titre pour ce jeu s'il n'a pas de titre par defaut (games.json)
             game = cfg.get("last_game") or "default"
             save_config_changes(lambda c: c.setdefault("titles", {}).__setitem__(game, title))
         return client.get_channel()
@@ -139,8 +140,27 @@ class QuietHandler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        self._cors()
         self.end_headers()
         self.wfile.write(raw)
+
+    def _cors(self) -> None:
+        # Le panneau « Stream » est un fichier local (origine « null ») : il doit pouvoir appeler /api/.
+        # Chaque appel reste protege par le jeton secret.
+        if self.headers.get("Origin") == "null":
+            self.send_header("Access-Control-Allow-Origin", "null")
+
+    def do_OPTIONS(self) -> None:
+        if not self.path.startswith("/api/"):
+            return self.send_error(405)
+        self.send_response(204)
+        self._cors()
+        self.send_header("Access-Control-Allow-Methods", "GET, POST")
+        self.send_header("Access-Control-Allow-Headers", "X-Strim-Token, Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _authorized(self) -> bool:
         try:
@@ -324,6 +344,8 @@ def run() -> int:
     fitter = GameFitter(log)
     rank = valorant_rank.RankWatcher(log)
     client = None
+    connected_once = False
+    started = time.monotonic()
     last_beat = 0.0
     while True:
         now = time.monotonic()
@@ -340,6 +362,7 @@ def run() -> int:
         try:
             if client is None:
                 client = connect_obs()
+                connected_once = True
             deaths.step(client)
             clips.step(client)
             fitter.step(client)
@@ -349,7 +372,8 @@ def run() -> int:
                 log.info("requête OBS refusée (%s)", exc)
             else:
                 client = None
-                if not obs_running():
+                # Lance juste avant OBS par ./strim : on lui laisse le temps de demarrer.
+                if not obs_running() and (connected_once or time.monotonic() - started > OBS_START_GRACE):
                     log.info("OBS fermé, arrêt")
                     return 0
                 time.sleep(3)

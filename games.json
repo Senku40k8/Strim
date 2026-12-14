@@ -1,6 +1,7 @@
 {
   "_aide": "Catalogue des jeux pour ./strim <jeu>. exe = executable capture. deaths = afficher le compteur de morts. overlay.top / overlay.bottom = zone verticale (en px sur 1080) de la colonne de droite (compteur, webcam, chat), pour ne pas masquer l'interface du jeu. rank = valorant : icone du rang Valorant en bas a gauche de la webcam. overlay.webcam = coin : webcam dans le coin en bas a droite (musique juste au-dessus, chat au-dessus de la musique). twitch_category = nom de la categorie Twitch si different de name. death_screen = you_died pour compter les morts automatiquement (ecran YOU DIED). music = false : pas de musique du chat sur ce jeu (on garde celle du jeu). stream_title = titre du stream par defaut pour ce jeu (un titre change dans le panneau Stream ou avec --titre reste prioritaire).",
   "eldenring": {
+    "stream_title": "Joueur Monster Hunter sur Elden Ring (compteur de morts activé)",
     "music": false,
     "name": "Elden Ring",
     "exe": "eldenring.exe",
