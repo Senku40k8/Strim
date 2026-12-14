@@ -45,6 +45,11 @@ def is_red(r: int, g: int, b: int) -> bool:
     return r >= 80 and r > 3 * g and r > 3 * b
 
 
+def is_white(r: int, g: int, b: int) -> bool:
+    """Blanc ou gris clair (texte de logo, sous-titres) : jamais dans les lettres de YOU DIED."""
+    return min(r, g, b) >= 170 and max(r, g, b) - min(r, g, b) <= 60
+
+
 def luminance(r: int, g: int, b: int) -> float:
     return 0.299 * r + 0.587 * g + 0.114 * b
 
@@ -69,20 +74,23 @@ def analyse_you_died(img) -> dict:
     row_counts = {y: sum(is_red(*px[x, y]) for x in xs) for y in ys}
     col_counts = {x: sum(is_red(*px[x, y]) for y in ys) for x in xs}
     red_text = sum(row_counts.values()) / (len(xs) * len(ys))
+    white_text = sum(is_white(*px[x, y]) for y in ys for x in xs) / (len(xs) * len(ys))
     red_rows = [y for y, n in row_counts.items() if n >= 0.03 * len(xs)]
     red_cols = [x for x, n in col_counts.items() if n >= 2]
 
     # Juste au-dessus et au-dessous du texte (dans la bande sombre) : presque pas de rouge.
     red_near = (red_ratio(0.20, 0.80, 0.30, 0.38) + red_ratio(0.20, 0.80, 0.62, 0.70)) / 2
     # Reste de l'image, hors HUD (barres de vie en haut, barre du boss en bas) : luminosite de reference.
-    out_lum = out_total = 0
+    out_lum = out_white = out_total = 0
     for y0, y1 in ((0.12, 0.30), (0.70, 0.84)):
         xs2, ys2 = region(0.02, 0.98, y0, y1)
         for y in ys2:
             for x in xs2:
                 out_lum += luminance(*px[x, y])
+                out_white += is_white(*px[x, y])
                 out_total += 1
     out_lum /= out_total
+    out_white /= out_total
 
     # Bords de la bande noire, de part et d'autre du texte.
     band_lum = band_total = 0
@@ -100,7 +108,7 @@ def analyse_you_died(img) -> dict:
         height = (max(red_rows) - min(red_rows) + 1) / H
     else:
         span = center = height = 0.0
-    return {"red_text": red_text, "red_near": red_near, "span": span, "center": center,
+    return {"red_text": red_text, "white_text": white_text, "out_white": out_white, "red_near": red_near, "span": span, "center": center,
             "height": height, "band_lum": band_lum, "out_lum": out_lum}
 
 
@@ -111,6 +119,10 @@ def looks_like_you_died(m: dict) -> bool:
         and 0.22 <= m["span"] <= 0.62              # largeur du mot « YOU DIED »
         and 0.42 <= m["center"] <= 0.58            # centre horizontalement
         and m["height"] <= 0.16                    # une seule ligne de texte
+        # Pas de lettres blanches au centre (logo BANDAI NAMCO au lancement). Un decor clair vu a
+        # travers la bande compte aussi du blanc, mais pas plus qu'ailleurs dans l'image.
+        and (m["white_text"] <= 0.003 or m["white_text"] <= m["out_white"] / 2)
+        and m["out_lum"] >= 1.5                    # le jeu reste visible autour : pas un ecran noir (logos)
         and (m["band_lum"] < 60 or m["band_lum"] < 0.75 * m["out_lum"])  # bande assombrie
     )
 

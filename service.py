@@ -35,7 +35,7 @@ import death_watch
 import twitch_api
 import valorant_rank
 
-VERSION = "5"  # a incrementer quand ce fichier change : ./strim remplace alors l'ancien service
+VERSION = "6"  # a incrementer quand ce fichier change : ./strim remplace alors l'ancien service
 PORT = 17385
 ROOT = Path(__file__).resolve().parent
 OVERLAYS_DIR = ROOT / "overlays"
