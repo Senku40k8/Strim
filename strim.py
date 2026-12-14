@@ -102,7 +102,7 @@ MIC_FILTERS = [
     ("Strim - Réduction de bruit", "noise_suppress_filter", {"method": "rnnoise"}),
     ("Strim - Compresseur", "compressor_filter", {
         "ratio": 4.0, "threshold": -18.0, "attack_time": 6, "release_time": 60,
-        "output_gain": 8.0, "sidechain_source": "none"}),  # +8 dB : voix plus forte
+        "output_gain": 14.0, "sidechain_source": "none"}),  # +14 dB : voix plus forte
     ("Strim - Limiteur", "limiter_filter", {"threshold": -3.0, "release_time": 60}),
 ]
 

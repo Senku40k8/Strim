@@ -238,7 +238,7 @@ follows et la modification du titre et de la catégorie.
 
 - **Micro** : le script ajoute trois filtres, réglables dans OBS :
   - réduction de bruit (RNNoise) ;
-  - compresseur (4:1 à −18 dB), avec +8 dB de gain pour que ta voix porte ;
+  - compresseur (4:1 à −18 dB), avec +14 dB de gain pour que ta voix porte ;
   - limiteur (−3 dB).
 - **Son du jeu** : seul le son du jeu part sur le stream. La source « Son du jeu » (capture audio
   d'application) suit le même .exe que la capture vidéo, et l'audio du bureau est coupé : Discord,
