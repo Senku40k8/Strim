@@ -4,6 +4,9 @@
   d'une vraie adresse web, YouTube refusant de jouer depuis une page file://.
 - Compte les morts automatiquement (death_watch.py).
 - Cree un clip Twitch quand on appuie sur F8 (le script OBS ecrit data/clip_request.txt).
+- Plein cadre : un jeu plus haut que le stream (ecran 16:10...) est rogne en haut et en bas,
+  pour ne pas avoir de bandes noires sur les cotes.
+- Rang Valorant sous la webcam (valorant_rank.py).
 - Panneau « Stream » d'OBS (overlays/stream.html) : lit et change le titre et la categorie Twitch
   via /api/... ; chaque appel doit porter le jeton secret de config.json (dock_token), pour qu'une
   page web quelconque ne puisse pas changer ta chaine.
@@ -30,8 +33,9 @@ from pathlib import Path
 
 import death_watch
 import twitch_api
+import valorant_rank
 
-VERSION = "3"  # a incrementer quand ce fichier change : ./strim remplace alors l'ancien service
+VERSION = "5"  # a incrementer quand ce fichier change : ./strim remplace alors l'ancien service
 PORT = 17385
 ROOT = Path(__file__).resolve().parent
 OVERLAYS_DIR = ROOT / "overlays"
@@ -240,6 +244,57 @@ class ClipMaker:
             self.busy = False
 
 
+# --------------------------------------------------------------------------- plein cadre
+
+class GameFitter:
+    """Rogne le haut et le bas de la capture du jeu quand elle est plus haute que le canevas.
+
+    Un ecran 16:10 (2560x1600...) donne une image plus haute que le stream 16:9 : reduite pour
+    tenir, elle laisse des bandes noires sur les cotes. Les jeux en 16:9 sur un tel ecran ajoutent
+    souvent eux-memes des bandes en haut et en bas : on les enleve ainsi aussi.
+    On ne touche pas a un rognage fait a la main (gauche/droite, ou haut different du bas).
+    """
+    SOURCE = "Capture du jeu"
+    EVERY = 2.0
+
+    def __init__(self, log: logging.Logger):
+        self.log = log
+        self.next_check = 0.0
+        self.canvas = None
+
+    def step(self, client) -> None:
+        now = time.monotonic()
+        if now < self.next_check:
+            return
+        self.next_check = now + self.EVERY
+        if self.canvas is None:
+            video = client.send("GetVideoSettings", raw=True)
+            self.canvas = (video["baseWidth"], video["baseHeight"])
+        scene = (load_config().get("scenes") or {}).get("game") or "Jeu"
+        try:
+            item = client.send("GetSceneItemId", {"sceneName": scene, "sourceName": self.SOURCE},
+                               raw=True)["sceneItemId"]
+        except Exception as exc:
+            if getattr(exc, "code", None) is not None:
+                return  # pas de capture du jeu dans la scene
+            raise
+        t = client.send("GetSceneItemTransform", {"sceneName": scene, "sceneItemId": item},
+                        raw=True)["sceneItemTransform"]
+        src_w, src_h = t["sourceWidth"], t["sourceHeight"]
+        if src_w <= 0 or src_h <= 0:
+            return  # jeu pas encore capture
+        if t["cropLeft"] or t["cropRight"] or t["cropTop"] != t["cropBottom"]:
+            return  # rognage manuel
+        cw, ch = self.canvas
+        target_h = src_w * ch / cw
+        crop = max(0, round((src_h - target_h) / 2)) if src_h - target_h > 2 else 0
+        if crop == t["cropTop"]:
+            return
+        client.send("SetSceneItemTransform", {"sceneName": scene, "sceneItemId": item,
+                    "sceneItemTransform": {"cropTop": crop, "cropBottom": crop}}, raw=True)
+        self.log.info("capture du jeu %dx%d : %d px rognés en haut et en bas", src_w, src_h, crop)
+
+
 # --------------------------------------------------------------------------- boucle
 
 def setup_log() -> logging.Logger:
@@ -266,6 +321,8 @@ def run() -> int:
     start_http(log)
     deaths = death_watch.DeathWatcher(log)
     clips = ClipMaker(log)
+    fitter = GameFitter(log)
+    rank = valorant_rank.RankWatcher(log)
     client = None
     last_beat = 0.0
     while True:
@@ -285,6 +342,8 @@ def run() -> int:
                 client = connect_obs()
             deaths.step(client)
             clips.step(client)
+            fitter.step(client)
+            rank.step(client)
         except Exception as exc:
             if getattr(exc, "code", None) is not None:  # requete refusee : la connexion reste bonne
                 log.info("requête OBS refusée (%s)", exc)

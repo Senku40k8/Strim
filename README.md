@@ -80,6 +80,9 @@ La webcam (`./strim webcam`) est rognée de 15 % à gauche et à droite, et pren
 colonne de droite (380×305 en 1080p). Elle a des coins arrondis et un cadre doux (liseré en dégradé
 qui tourne lentement, léger halo : `overlays/webcam_frame.html`). Rognage, arrondi et cadre se
 règlent avec `WEBCAM_CROP`, `WEBCAM_RADIUS`, `WEBCAM_RING` et `WEBCAM_GLOW` dans `strim.py`.
+Le bandeau de la musique est collé juste au-dessus de la webcam, et le chat est en dessous. Sur
+Valorant (`"webcam": "coin"` dans `overlay`), la webcam est dans le coin en bas à droite, la
+musique juste au-dessus et le chat au-dessus de la musique.
 Sans le mot `webcam`, elle est quand même préparée mais masquée : F12 l'affiche (par-dessus le haut
 du chat, qui n'a pas été raccourci pour elle). Le titre du stream suit le jeu : en passant d'Elden Ring à Valorant sans
 titre enregistré pour Valorant, « … sur Elden Ring (compteur de morts activé) » devient « … sur
@@ -88,13 +91,33 @@ VALORANT ». Le titre est ensuite gardé pour ce jeu, et modifiable dans le pann
 Les sources sont verrouillées pour éviter de les déplacer par accident. Leur placement se règle
 dans `games.json` (voir ci-dessous) ; relance ensuite `./strim`.
 
+## Rang Valorant
+
+Sur Valorant, l'icône de ton rang s'affiche en bas à gauche de la webcam (F12 la masque avec elle).
+Le service de fond relit ton rang toutes les 2 minutes avec l'API gratuite (non officielle)
+HenrikDev, et télécharge les icônes depuis valorant-api.com dans `data/valorant_rank/`.
+
+1. Crée une clé gratuite : rejoins le Discord de HenrikDev (lien sur
+   https://github.com/Henrik-3/unofficial-valorant-api), puis génère une clé « Basic » sur
+   https://api.henrikdev.xyz/dashboard/.
+2. `./strim --cle-henrikdev HDEV-xxxx` (la clé reste dans `config.json`, jamais commitée).
+3. Comptes : `./strim --valo-compte Pseudo#TAG@na` ajoute un compte et l'affiche ;
+   `./strim --valo-compte eu` revient à un compte déjà ajouté.
+
+Test : `python valorant_rank.py` affiche le rang lu, sans toucher à OBS. Journal :
+`data/service.log`.
+
 ## Jeux (`games.json`)
 
 Chaque jeu indique :
 - l'exécutable à capturer (`exe`) ;
 - s'il affiche le compteur de morts (`deaths`) ;
 - éventuellement la zone verticale de la colonne de droite (`overlay.top` / `overlay.bottom`, en px
-  sur une base de 1080), pour ne pas cacher l'interface du jeu ;
+  sur une base de 1080), pour ne pas cacher l'interface du jeu ; avec `"webcam": "coin"`, la webcam
+  va dans le coin en bas à droite ;
+- éventuellement `"rank": "valorant"` pour afficher ton rang Valorant sous la webcam ;
+- éventuellement `"music": false` pour couper la musique du chat sur ce jeu (Elden Ring et
+  Monster Hunter Wilds : tu gardes la musique du jeu) ;
 - éventuellement le nom de sa catégorie Twitch (`twitch_category`) ;
 - éventuellement `"death_screen": "you_died"` pour compter les morts automatiquement (voir ci-dessous) ;
 - éventuellement `stream_title`, le titre du stream par défaut pour ce jeu. Un titre choisi dans le
@@ -131,24 +154,25 @@ choisissent le style ; tout le monde a accès à toutes les commandes.
 
 | Commande | Effet |
 |---|---|
-| `!musique` | Affiche les styles et les commandes. |
+| `!help` (ou `!aide`, `!commandes`) | Affiche toutes les commandes sur l'overlay. |
+| `!musique` | Affiche les styles et les commandes en bref. |
 | `!style rock` (ou `!musique rock`) | Passe tout de suite au style choisi. |
 | `!ajoute rap` | Ajoute un morceau de ce style à la file d'attente ; l'overlay annonce « Pseudo a ajouté un morceau Rap à la file d'attente (n° 2) ». |
 | `!file` | Montre la file d'attente. |
 | `!skip` | Morceau suivant. |
 | `!pause` / `!play` | Pause et reprise. |
-| `!vol 50`, `!vol+`, `!vol-` | Volume de 0 à 100 (par pas de 10). |
+| `!vol 50`, `!vol+`, `!vol-` (ou `!monte`, `!baisse`) | Volume de 0 à 100 (par pas de 10). |
 | `!son` | Titre en cours. |
 
 Styles : chill, electro, rock, rap, trap, phonk, house, dubstep, dnb, pop, hype, ambient (plus des
 synonymes : lofi, edm, hiphop, epic…). Le « rock » de NCS est surtout du rock électro ou alternatif,
 et le « rap » du pluggnb.
 
-- Le bandeau (titre, style, volume) est en bas de la colonne de droite sur Jeu, et en bas à gauche
+- Le bandeau (titre, style, volume) est juste au-dessus de la webcam sur Jeu, et en bas à gauche
   sur le Starting soon. La musique continue en changeant de scène, et elle n'est **pas** coupée
   sur le Starting soon : seuls le micro et le son du jeu le sont.
 - Le volume des viewers (0 à 100) est plafonné par le curseur « Musique » du mixeur d'OBS
-  (−18 dB au départ) : à 100, la musique ne couvre pas le jeu.
+  (−28 dB au départ) : à 100, la musique ne couvre pas le jeu.
 - Styles et playlists se changent dans `overlays/music.json`. N'y mets que de la musique autorisée
   sur Twitch. NCS demande de créditer les artistes : le bandeau affiche le titre et « Musique : NCS ».
 - `./strim --musique non` coupe la musique, `--musique oui` la remet.
@@ -214,7 +238,7 @@ follows et la modification du titre et de la catégorie.
 
 - **Micro** : le script ajoute trois filtres, réglables dans OBS :
   - réduction de bruit (RNNoise) ;
-  - compresseur (4:1 à −18 dB) ;
+  - compresseur (4:1 à −18 dB), avec +8 dB de gain pour que ta voix porte ;
   - limiteur (−3 dB).
 - **Son du jeu** : seul le son du jeu part sur le stream. La source « Son du jeu » (capture audio
   d'application) suit le même .exe que la capture vidéo, et l'audio du bureau est coupé : Discord,
@@ -224,6 +248,10 @@ follows et la modification du titre et de la catégorie.
   muet. Les volumes ne sont appliqués que si le curseur du mixeur n'a jamais été touché : tes
   propres réglages sont respectés.
 - **Clips** : replay buffer de 30 s, avec le même encodage que le stream (aucun coût en plus). F6 sauvegarde.
+- **Plein cadre** : sur un écran plus haut que le stream (16:10, comme 2560x1600), l'image du jeu
+  laisserait des bandes noires sur les côtés. Le service de fond rogne alors le haut et le bas de
+  la capture pour qu'elle remplisse le stream, dès que le jeu est lancé. Ça enlève aussi les bandes
+  noires que le jeu ajoute lui-même en 16:9. Un rognage fait à la main dans OBS n'est pas touché.
 - **Qualité** : à 6000 kb/s, le 1080p60 est un peu juste sur Twitch. `./strim --resolution 936p`
   donne une image plus nette ; `--resolution 1080p` revient en arrière.
 

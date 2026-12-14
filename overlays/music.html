@@ -102,7 +102,19 @@ function render() {
 
 function helpText() {
   const list = Object.keys(catalog.styles).map((k) => `<b>${esc(k)}</b>`).join(", ");
-  return `Styles : ${list}<br>!style rock · !ajoute rap · !skip · !pause · !play · !vol 50 · !vol+ · !vol- · !file · !son`;
+  return `Styles : ${list}<br>!style rock · !ajoute rap · !skip · !pause · !play · !vol 50 · !vol+ · !vol- · !file · !son · !help`;
+}
+
+function fullHelp() {
+  const list = Object.keys(catalog.styles).map((k) => esc(k)).join(", ");
+  return [
+    "<b>Commandes musique</b>",
+    "<b>!style rock</b> : change le style (" + list + ")",
+    "<b>!ajoute rap</b> : ajoute un morceau à la file · <b>!file</b> : voir la file",
+    "<b>!skip</b> : morceau suivant · <b>!pause</b> / <b>!play</b>",
+    "<b>!vol+</b> / <b>!vol-</b> (ou <b>!monte</b> / <b>!baisse</b>) : son ±" + VOL_STEP + " · <b>!vol 50</b> : son à 50 %",
+    "<b>!son</b> : titre en cours",
+  ].join("<br>");
 }
 
 // ------------------------------------------------------------------ YouTube
@@ -241,7 +253,7 @@ function handle(user, text) {
   if (cmd.endsWith("+") || cmd.endsWith("-")) { arg = cmd.slice(-1); cmd = cmd.slice(0, -1); }
   const known = ["musique", "music", "styles", "style", "ajoute", "ajouter", "add", "sr", "file", "queue",
     "skip", "suivant", "next", "pause", "stop", "play", "reprendre", "resume", "vol", "volume",
-    "son", "song", "titre", "musiqueinfo"];
+    "son", "song", "titre", "musiqueinfo", "help", "aide", "commandes", "cmd", "monte", "baisse"];
   if (!known.includes(cmd)) return;
   const now = Date.now();
   if (now - (lastUse.get(user) || 0) < USER_COOLDOWN_MS) return;
@@ -249,6 +261,12 @@ function handle(user, text) {
   if (!ready) return;
   const who = `<b>${esc(user)}</b>`;
 
+  switch (cmd) {
+    case "help": case "aide": case "commandes": case "cmd":
+      panel(fullHelp(), 12000); return;
+    case "monte": arg = "+"; cmd = "vol"; break;
+    case "baisse": arg = "-"; cmd = "vol"; break;
+  }
   switch (cmd) {
     case "musique": case "music":
       if (!arg) { panel(helpText(), 10000); return; }

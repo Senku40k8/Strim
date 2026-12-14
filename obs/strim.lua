@@ -34,7 +34,7 @@ local MUTED_FILE = DATA_DIR .. "/muted_by_strim.txt"
 local CLIP_REQUEST_FILE = DATA_DIR .. "/clip_request.txt" -- lu par service.py (cree le clip Twitch)
 local CONTROL_SOURCE = "Compte à rebours"
 local MUSIC_SOURCE = "Musique"
-local WEBCAM_SOURCES = { "Webcam", "Cadre webcam" } -- la premiere decide (affichee ou non)
+local WEBCAM_SOURCES = { "Webcam", "Cadre webcam", "Rang Valorant" } -- la premiere decide (affichee ou non)
 local MONITOR_NONE = obs.OBS_MONITORING_TYPE_NONE or 0 -- sortie vers le stream seulement
 local MONITOR_AND_OUTPUT = obs.OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT or 2 -- stream + casque
 

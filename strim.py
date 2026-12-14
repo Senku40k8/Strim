@@ -28,6 +28,7 @@ from pathlib import Path
 
 import service
 import twitch_api
+import valorant_rank
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_FILE = ROOT / "config.json"
@@ -58,6 +59,8 @@ SRC_STARTING_BG = "Fond Starting soon"
 SRC_MUSIC = "Musique"
 SRC_WEBCAM_FRAME = "Cadre webcam"
 SRC_GAME_AUDIO = "Son du jeu"
+SRC_RANK = valorant_rank.SOURCE  # "Rang Valorant"
+RANK_SIZE = 72  # icone du rang, en bas a gauche de la webcam (base 1080)
 # Anciennes scenes Pause/Fin (versions precedentes) : supprimees si elles ne contiennent que nos sources.
 LEGACY_SCENES = ("Pause", "Fin")
 LEGACY_SOURCES = {"Fond Pause", "Fond Fin", "Chat Twitch (écrans)", "Alertes"}
@@ -76,6 +79,9 @@ DEFAULT_CONFIG = {
     "auto_deaths": True,  # detection de l'ecran YOU DIED (death_watch.py)
     "music": True,  # musique choisie par le chat (overlays/music.html)
     "dock_token": None,  # jeton secret du panneau « Stream » (titre/jeu Twitch)
+    "henrikdev_key": None,  # cle de l'API HenrikDev (rang Valorant), --cle-henrikdev
+    "valorant_accounts": {},  # region -> Riot ID, ex. {"na": "Pseudo#TAG"}
+    "valorant_account": None,  # region du compte dont on affiche le rang, --valo-compte
 }
 # Noms de la scene creee par defaut par OBS selon la langue : renommee en scene de jeu.
 OBS_DEFAULT_SCENE_NAMES = ("Scène", "Scene", "Szene", "Escena", "Cena", "Scena")
@@ -96,21 +102,21 @@ MIC_FILTERS = [
     ("Strim - Réduction de bruit", "noise_suppress_filter", {"method": "rnnoise"}),
     ("Strim - Compresseur", "compressor_filter", {
         "ratio": 4.0, "threshold": -18.0, "attack_time": 6, "release_time": 60,
-        "output_gain": 0.0, "sidechain_source": "none"}),
+        "output_gain": 8.0, "sidechain_source": "none"}),  # +8 dB : voix plus forte
     ("Strim - Limiteur", "limiter_filter", {"threshold": -3.0, "release_time": 60}),
 ]
 
 # Son du bureau (jeu) : limiteur contre les pics (explosions...) ; niveaux du mixeur par defaut.
 DESKTOP_FILTERS = [("Strim - Limiteur", "limiter_filter", {"threshold": -6.0, "release_time": 60})]
-MIXER_DB = {"desktop": -8.0, "mic": 0.0, "music": -18.0}
+MIXER_DB = {"desktop": -8.0, "mic": 0.0, "music": -28.0}
 # Anciens volumes par defaut : un curseur reste a l'une de ces valeurs = jamais touche, il suit le nouveau.
-OLD_MIXER_DB = {"music": (-10.0, -14.0)}
+OLD_MIXER_DB = {"music": (-10.0, -14.0, -18.0)}
 
 # Constantes OBS
 ALIGN_TOP_LEFT = 5  # OBS_ALIGN_LEFT | OBS_ALIGN_TOP
 ALIGN_TOP_RIGHT = 6  # OBS_ALIGN_RIGHT | OBS_ALIGN_TOP
 ALIGN_TOP_CENTER = 4  # OBS_ALIGN_TOP
-MUSIC_BOX_H = 230  # hauteur de la source Musique (annonces + bandeau), base 1080
+MUSIC_BOX_H = 340  # hauteur de la source Musique (annonces + bandeau), base 1080
 MUSIC_CARD_H = 80  # hauteur du bandeau seul
 WEBCAM_CROP = 0.15  # part de l'image camera rognee a gauche et a droite
 WEBCAM_RADIUS = 18  # coins arrondis de la webcam (px, base 1080)
@@ -234,6 +240,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--test-musique", metavar="COMMANDE",
                    help="envoie une commande au lecteur comme un viewer, ex. \"!style rock\"")
     p.add_argument("--pas-de-scene", action="store_true", help="ne change pas de scène à la fin")
+    p.add_argument("--cle-henrikdev", metavar="CLE",
+                   help="clé de l'API HenrikDev pour afficher ton rang Valorant (gratuite, voir README)")
+    p.add_argument("--valo-compte", metavar="REGION",
+                   help="compte Valorant dont on affiche le rang : na, eu... (ou Pseudo#TAG@region pour en ajouter un)")
     args = p.parse_args(argv)
 
     args.game = None
@@ -790,27 +800,40 @@ def resolve_game(obs: Obs, games: dict, wanted: str | None, cfg: dict):
 
 
 def layout(W: int, game: dict | None, deaths: bool, webcam: bool, music: bool = False) -> dict:
-    """Colonne de droite : compteur de morts, webcam, chat, puis musique (tailles relatives a 1920x1080)."""
+    """Colonne de droite (tailles relatives a 1920x1080) : compteur de morts, musique collee au-dessus
+    de la webcam, puis le chat. Avec overlay.webcam = "coin" (Valorant...), la webcam est dans le coin
+    en bas a droite, la musique juste au-dessus, et le chat au-dessus de la musique.
+    boxes["cam"] est la place de la webcam meme masquee : F12 l'affiche la."""
     s = W / 1920
     zone = {**DEFAULT_OVERLAY, **((game or {}).get("overlay") or {})}
     margin, col_w = round(30 * s), round(380 * s)
     x = W - margin - col_w
     y, bottom = round(zone["top"] * s), round(zone["bottom"] * s)
+    gap, card_h, music_h = round(20 * s), round(MUSIC_CARD_H * s), round(MUSIC_BOX_H * s)
+    # Hauteur selon l'image rognee (16:9 moins WEBCAM_CROP de chaque cote).
+    cam_h = round(col_w / (16 / 9 * (1 - 2 * WEBCAM_CROP)))
+    touch = max(2, round(WEBCAM_RING * s)) + round(3 * s)  # bas de la musique contre le liseré du cadre
     boxes = {}
     if deaths:
         boxes["deaths"] = (W - margin, y)
         y += round(95 * s)
+    corner = str(zone.get("webcam", "")).lower() in ("coin", "corner")
+    if corner:
+        cam_y = round(1080 * s) - margin - cam_h
+        chat_top, chat_bottom = y, (cam_y - touch - card_h - round(12 * s)) if music else cam_y - gap
+    else:
+        cam_y = y + (card_h + touch if music else 0)
+        # Webcam masquee : le chat monte jusqu'a la musique, F12 affiche la webcam par-dessus.
+        chat_top, chat_bottom = (cam_y + cam_h + gap if webcam else cam_y), bottom
+    boxes["cam"] = (x, cam_y, col_w, cam_h)
     if webcam:
-        # Largeur de la colonne ; hauteur selon l'image rognee (16:9 moins WEBCAM_CROP de chaque cote).
-        cam_h = round(col_w / (16 / 9 * (1 - 2 * WEBCAM_CROP)))
-        boxes["webcam"] = (x, y, col_w, cam_h)
-        y += cam_h + round(20 * s)
+        boxes["webcam"] = boxes["cam"]
     if music:
-        # Bandeau du titre en bas ; la zone au-dessus (transparente) sert aux annonces (!ajoute...).
-        music_h = round(MUSIC_BOX_H * s)
-        boxes["music"] = (x, bottom - music_h, col_w, music_h)
-        bottom -= round(MUSIC_CARD_H * s) + round(12 * s)
-    boxes["chat"] = (x, y, col_w, max(bottom - y, round(CHAT_MIN_H * s)))
+        # Bandeau du titre en bas de la boite ; la zone au-dessus (transparente) sert aux annonces.
+        music_bottom = cam_y - touch
+        top = max(0, music_bottom - music_h)
+        boxes["music"] = (x, top, col_w, music_bottom - top)
+    boxes["chat"] = (x, chat_top, col_w, max(chat_bottom - chat_top, round(CHAT_MIN_H * s)))
     return boxes
 
 
@@ -834,9 +857,8 @@ def setup_game_scene(obs: Obs, cfg: dict, args, kinds: list[str], W: int, H: int
     obs.call("SetSceneItemIndex", sceneName=scene, sceneItemId=item, sceneItemIndex=0)
 
     deaths = args.force_deaths or bool(game and game.get("deaths"))
-    boxes = layout(W, game, deaths, args.webcam, cfg.get("music", True))
-    # Place de la webcam meme masquee : F12 l'affiche a cet endroit (par-dessus le haut du chat).
-    cam_box = boxes.get("webcam") or layout(W, game, deaths, True, cfg.get("music", True))["webcam"]
+    boxes = layout(W, game, deaths, args.webcam, music_wanted(cfg, game))
+    cam_box = boxes["cam"]  # place de la webcam, meme masquee (F12)
     s = W / 1920
 
     # Chat Twitch (page locale, fond transparent).
@@ -861,13 +883,20 @@ def setup_game_scene(obs: Obs, cfg: dict, args, kinds: list[str], W: int, H: int
 
     # Webcam : visible seulement si demandee (F12 bascule) ; masquee, la camera est liberee.
     setup_webcam(obs, cfg, scene, kinds, cam_box, args.camera, visible=args.webcam)
+    setup_rank(obs, cfg, scene, kinds, game, cam_box, s, visible=args.webcam)
     return key, game, boxes
 
 
-def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refresh: bool) -> None:
+def music_wanted(cfg: dict, game: dict | None) -> bool:
+    """Musique du chat, sauf si coupee (--musique non) ou pour ce jeu ("music": false dans games.json)."""
+    return bool(cfg.get("music", True)) and (game or {}).get("music", True) is not False
+
+
+def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refresh: bool,
+                game: dict | None = None) -> None:
     """Lecteur de musique choisi par le chat, partage par les deux scenes (pas de coupure en changeant)."""
     s = W / 1920
-    enabled = cfg.get("music", True)
+    enabled = music_wanted(cfg, game)
     if not enabled and SRC_MUSIC not in obs.inputs():
         return
     x, y, w, h = box if box else (W - round(410 * s), H - round(MUSIC_BOX_H * s) - round(30 * s),
@@ -886,7 +915,11 @@ def setup_music(obs: Obs, cfg: dict, kinds: list[str], W: int, H: int, box, refr
         obs.place(scene, item, *pos)
         obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=item, sceneItemEnabled=enabled)
     if not enabled:
-        info("Musique désactivée (./strim --musique oui pour la remettre)")
+        if cfg.get("music", True):
+            info(f"Pas de musique du chat sur {game['name']} : tu gardes celle du jeu "
+                 "(\"music\" dans games.json)")
+        else:
+            info("Musique désactivée (./strim --musique oui pour la remettre)")
         return
     if is_new:  # ensuite F9 choisit si tu l'entends dans ton casque : on ne touche plus a ce reglage
         obs.call("SetInputAudioMonitorType", inputName=SRC_MUSIC, monitorType="OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT")
@@ -915,6 +948,38 @@ def webcam_mask(source_w: int, source_h: int, side: int, radius: int) -> Path:
     DATA_DIR.mkdir(exist_ok=True)
     rgba.save(WEBCAM_MASK_FILE)
     return WEBCAM_MASK_FILE
+
+
+def setup_rank(obs: Obs, cfg: dict, scene: str, kinds: list[str], game: dict | None, cam_box,
+               s: float, visible: bool) -> None:
+    """Icone du rang Valorant dans le coin en bas a gauche de la webcam (jeux avec "rank": "valorant").
+    L'image est mise a jour par le service de fond (valorant_rank.py) ; F12 la masque avec la webcam."""
+    if not (game and game.get("rank") == "valorant"):
+        # Autre jeu : on retire l'icone de la scene (sinon F12 l'afficherait avec la webcam).
+        found = obs.try_call("GetSceneItemId", sceneName=scene, sourceName=SRC_RANK)
+        if found:
+            obs.call("RemoveSceneItem", sceneName=scene, sceneItemId=found["sceneItemId"])
+        return
+    acc = valorant_rank.account(cfg)
+    if not acc:
+        warn("Rang Valorant : ajoute ton compte avec ./strim --valo-compte Pseudo#TAG@na")
+        return
+    icons = sorted(valorant_rank.ICONS_DIR.glob("*.png"), key=lambda f: f.stat().st_mtime)
+    settings = {"unload": False}
+    if SRC_RANK not in obs.inputs() and icons:
+        settings["file"] = str(icons[-1])
+    item = obs.ensure_input(scene, SRC_RANK, resolve_kind(kinds, "image_source"), settings, enabled=visible)
+    x, y, _w, h = cam_box
+    size, inset = round(RANK_SIZE * s), round(8 * s)
+    obs.place(scene, item, x + inset, y + h - inset - size, size, size, bounds="OBS_BOUNDS_SCALE_INNER")
+    obs.to_top(scene, item)
+    region, name, tag = acc
+    if cfg.get("henrikdev_key"):
+        info(f"Rang Valorant de {name}#{tag} ({region.upper()}) en bas à gauche de la webcam, mis à jour "
+             "toutes les 2 min (autre compte : ./strim --valo-compte eu)")
+    else:
+        warn("Rang Valorant : il manque la clé HenrikDev (gratuite) -> ./strim --cle-henrikdev HDEV-... "
+             "(voir README)")
 
 
 def setup_webcam(obs: Obs, cfg: dict, scene: str, kinds: list[str], box, wanted: str | None,
@@ -1293,6 +1358,19 @@ def main(argv: list[str]) -> int:
         cfg["auto_deaths"] = args.morts_auto == "oui"
     if args.musique:
         cfg["music"] = args.musique == "oui"
+    if args.cle_henrikdev:
+        cfg["henrikdev_key"] = args.cle_henrikdev.strip()
+    if args.valo_compte:
+        wanted = args.valo_compte.strip()
+        if "@" in wanted:  # Pseudo#TAG@region : ajoute (ou remplace) le compte de cette region
+            riot_id, region = wanted.rsplit("@", 1)
+            if "#" not in riot_id:
+                raise StrimError("Format : --valo-compte Pseudo#TAG@region (ex. Sho7#OSTI@na)")
+            cfg.setdefault("valorant_accounts", {})[region.lower()] = riot_id
+            wanted = region
+        if wanted.lower() not in (cfg.get("valorant_accounts") or {}):
+            raise StrimError(f"Pas de compte Valorant en {wanted!r} : ./strim --valo-compte Pseudo#TAG@{wanted.lower()}")
+        cfg["valorant_account"] = wanted.lower()
     if args.titre:
         cfg["titles"][args.game and find_game(games, args.game)[0] or cfg.get("last_game") or "default"] = args.titre
     save_json(CONFIG_FILE, cfg)
@@ -1336,7 +1414,7 @@ def main(argv: list[str]) -> int:
     if status == "failed":
         warn("Service de fond injoignable : musique, morts automatiques et clips Twitch inactifs "
              "(voir data/service.log)")
-    setup_music(obs, cfg, kinds, W, H, boxes.get("music"), refresh=status == "started")
+    setup_music(obs, cfg, kinds, W, H, boxes.get("music"), refresh=status == "started", game=game)
     if dock_added:
         info("Panneau « Stream » ajouté à OBS (titre et jeu Twitch) : menu Docks > Stream")
     elif not stream_dock_installed(cfg):
